@@ -1070,8 +1070,7 @@ input,select,textarea{transition:border-color .2s,box-shadow .28s,background .2s
 <script>
 /* ═══════════════════════════════════════════════════════════════
    AfroSpeak Studio — interactions
-   Aucune authentification. Accès direct. Fonctionne même sans API :
-   les données de démonstration prennent le relais.
+   L'interface n'invente ni production ni veille lorsque le serveur est absent.
    ═══════════════════════════════════════════════════════════════ */
 'use strict';
 
@@ -1112,27 +1111,7 @@ var STYLES = [
   { id:'doc',        label:'Documentaire', desc:'Plans longs, Ken Burns lent, sous-titres discrets, grade cinéma chaud.' }
 ];
 
-/* ─── Sujets de secours (si l'API n'est pas joignable) ─── */
-var DEMO_TRENDS = [
-  { topic:"Franc CFA : où en est vraiment la réforme monétaire ?",
-    angle:"Qui décide de la politique monétaire de 14 pays africains.",
-    tag:"Économie", score:88, source:"Agence Ecofin" },
-  { topic:"ZLECAf : le plus grand marché unique du monde décolle-t-il ?",
-    angle:"Ce que change le commerce intra-africain pour les entreprises.",
-    tag:"Commerce", score:85, source:"Jeune Afrique" },
-  { topic:"Cacao ivoirien : pourquoi les prix flambent et qui encaisse",
-    angle:"La chaîne de valeur, du planteur à la tablette.",
-    tag:"Matières premières", score:84, source:"Financial Afrik" },
-  { topic:"Mobile money : l'Afrique a inventé la banque du futur",
-    angle:"Comparaison avec l'Asie du Sud-Est et l'Europe.",
-    tag:"Tech", score:82, source:"TechCabal" },
-  { topic:"Lithium et cobalt : l'Afrique transformera-t-elle sur place ?",
-    angle:"Le pari de l'industrialisation minière.",
-    tag:"Énergie", score:80, source:"Agence Ecofin" },
-  { topic:"Port d'Abidjan, Tanger Med, Lekki : la bataille des hubs",
-    angle:"Qui contrôle les portes d'entrée du continent.",
-    tag:"Infrastructure", score:78, source:"Financial Afrik" }
-];
+/* Les sujets éditoriaux ne sont affichés que lorsqu'ils viennent du backend. */
 
 /* ─── Utilitaires ─── */
 function esc(s){
@@ -1174,6 +1153,13 @@ function apiTry(url, opts){
     })
     .then(function(j){ return j && j.ok ? j : null; })
     .catch(function(){ return null; });
+}
+/** Écriture/API requise : null n'est jamais interprété comme un succès. */
+function apiRequire(url, opts){
+  return apiTry(url, opts).then(function(j){
+    if(!j) throw new Error('Le serveur n’a pas confirmé l’opération.');
+    return j;
+  });
 }
 
 
@@ -1326,6 +1312,10 @@ ta.addEventListener('input', function(){
 
 /* ─── Sujets tendances ─── */
 function renderTrends(list){
+  if(!list || !list.length){
+    $('#trendScroll').innerHTML = '<div class="empty"><p>Aucun sujet vérifié disponible. Vérifiez la connexion au moteur de veille.</p></div>';
+    return;
+  }
   $('#trendScroll').innerHTML = list.map(function(t, k){
     return '<div class="trend-card" onclick="useTrend('+k+')">'+
       '<div class="top"><span class="tag o">'+esc(t.tag||'Afrique')+'</span>'+
@@ -1386,10 +1376,12 @@ function loadTrends(refresh){
       S.history = j.historyPrevious || j.history || [];
       renderHistory(S.history);
     }else{
-      S.trends = DEMO_TRENDS;
-      $('#srvTxt').textContent = 'Mode aperçu';
-      $('#modeNote').innerHTML = 'Backend non connecté — sujets de démonstration.<br>'+
-        'Lancez <span class="mono">node server.js</span> pour la veille en direct.';
+      S.online = false;
+      S.trends = [];
+      S.history = [];
+      $('#srvTxt').textContent = 'Backend indisponible';
+      $('#modeNote').textContent = 'Veille masquée : aucune donnée vérifiable reçue du serveur.';
+      renderHistory([]);
     }
     renderTrends(S.trends);
   });
@@ -1516,46 +1508,9 @@ function submitVideo(){
       go('dash');
       loadVideos().then(function(){ pollVideo(j.video.id); });
     }else{
-      // Sans backend : on simule pour montrer la barre de progression
-      simulate(body);
+      toast('Production non lancée : le serveur est indisponible ou a refusé la demande. Réessayez après avoir vérifié la connexion.', 'err');
     }
   });
-}
-
-/** Simulation locale : démontre le rendu de la barre de progression. */
-function simulate(body){
-  var id = 'demo_' + Date.now();
-  var v = {
-    id:id, topic:body.topic, title:null, status:'running', progress:0.02,
-    step:'Écriture du script', format:body.format, style:body.style,
-    createdAt:new Date().toISOString(), duration:null, size:null
-  };
-  S.videos.unshift(v);
-  toast('Aperçu : progression simulée (backend absent).', '');
-  go('dash');
-  renderDash();
-
-  var steps = [
-    [0.10,'Collecte des sources'], [0.22,'Écriture du script'],
-    [0.38,'Voix off & synchronisation'], [0.52,'Recherche des visuels'],
-    [0.68,'Montage des plans'], [0.82,'Assemblage & transitions'],
-    [0.91,'Sous-titres mot à mot'], [0.97,'Export master']
-  ];
-  var i = 0;
-  var iv = setInterval(function(){
-    if(i >= steps.length){
-      clearInterval(iv);
-      v.status = 'done'; v.progress = 1; v.step = 'Terminé';
-      v.title = body.topic; v.duration = body.minutes * 60; v.size = 8.4e6;
-      renderDash();
-      toast('✅ Vidéo terminée (simulation)', 'ok');
-      return;
-    }
-    v.progress = steps[i][0];
-    v.step = steps[i][1];
-    updateProgress(v);
-    i++;
-  }, 1100);
 }
 
 function updateProgress(v){
@@ -1817,18 +1772,36 @@ $('#btnNews').addEventListener('click', function(){
     $('#bpBar').style.background = $('#bPri').value;
   });
 });
-$('#btnSaveBrand').addEventListener('click', function(){ toast('Identité enregistrée.', 'ok'); });
+$('#btnSaveBrand').addEventListener('click', function(){
+  var channel = {
+    name: $('#bName').value.trim(), handle: $('#bHandle').value.trim(),
+    logoText: $('#bLogo').value.trim(), tagline: $('#bTag').value.trim(),
+    primary: $('#bPri').value.trim(), bg: $('#bBg').value.trim()
+  };
+  if(!/^#[0-9a-f]{6}$/i.test(channel.primary) || !/^#[0-9a-f]{6}$/i.test(channel.bg)){
+    toast('Les couleurs doivent être au format hexadécimal #RRGGBB.', 'err'); return;
+  }
+  apiRequire('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({channel:channel})}).then(function(){
+    toast('Identité enregistrée sur le serveur.', 'ok');
+  }).catch(function(e){ toast('Identité non enregistrée : '+e.message, 'err'); });
+});
 $('#btnSaveKeys').addEventListener('click', function(){
   var keys = {};
-  ['kGroq','kOpenrouter','kEleven','kPexels'].forEach(function(id){
-    var el = $('#'+id); if(el && el.value.trim()) keys[id.slice(1).toLowerCase()] = el.value.trim();
+  var ids = {kGroq:'groq', kOpenrouter:'openrouter', kEleven:'elevenlabs', kPexels:'pexels'};
+  Object.keys(ids).forEach(function(id){
+    var el = $('#'+id); if(el && el.value.trim()) keys[ids[id]] = el.value.trim();
   });
-  apiTry('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({keys:keys})}).then(function(r){
-    toast('Configuration enregistrée.', 'ok');
-  }).catch(function(){
-    toast('Configuration enregistrée (local).', 'ok');
-  });
+  var production = {
+    mediaReview: $('#oMediaReview').checked,
+    modeQualite: $('#oQualite').value !== 'rapide',
+    timeoutMult: Number($('#oTimeoutMult').value),
+    filtreEdito: $('#oFiltreEdito').checked
+  };
+  apiRequire('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({keys:keys, production:production})}).then(function(){
+    toast('Configuration enregistrée sur le serveur.', 'ok');
+  }).catch(function(e){ toast('Configuration non enregistrée : '+e.message, 'err'); });
 });
 var autoRunning = false;
 $('#btnAutoToggle').addEventListener('click', function(){
@@ -1837,30 +1810,30 @@ $('#btnAutoToggle').addEventListener('click', function(){
     var topics = ($('#aTopics')||{}).value || 'économie africaine';
     var interval = parseInt(($('#aInt')||{}).value || '180', 10);
     var per = parseInt(($('#aPer')||{}).value || '1', 10);
-    apiTry('/api/autopilot/start', {method:'POST', headers:{'Content-Type':'application/json'},
+    apiRequire('/api/autopilot/start', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({topics:topics, interval:interval, perCycle:per})}).then(function(){
       autoRunning = true;
       btn.textContent = 'Arrêter le pilote';
       btn.classList.remove('pri'); btn.classList.add('dan');
       toast('Pilote automatique démarré.', 'ok');
-    }).catch(function(){ toast('Backend requis pour le pilote.', ''); });
+    }).catch(function(e){ toast('Pilote non démarré : '+e.message, 'err'); });
   } else {
-    apiTry('/api/autopilot/stop', {method:'POST'}).then(function(){
+    apiRequire('/api/autopilot/stop', {method:'POST'}).then(function(){
       autoRunning = false;
       btn.textContent = 'Démarrer le pilote';
       btn.classList.remove('dan'); btn.classList.add('pri');
       toast('Pilote arrêté.', 'ok');
-    }).catch(function(){ autoRunning = false; btn.textContent='Démarrer le pilote'; btn.classList.remove('dan'); btn.classList.add('pri'); });
+    }).catch(function(e){ toast('Arrêt non confirmé : '+e.message, 'err'); });
   }
 });
 
 /* ─── Gestion des vidéos (supprimer, éditer) ─── */
 window.deleteVideo = function(id){
   if(!confirm('Supprimer cette vidéo et ses fichiers ?')) return;
-  apiTry('/api/videos/'+id, {method:'DELETE'}).then(function(){
+  apiRequire('/api/videos/'+id, {method:'DELETE'}).then(function(){
     toast('Vidéo supprimée.', 'ok');
     loadVideos().then(function(){ renderDash(); loadLibrary(); });
-  }).catch(function(){ toast('Erreur lors de la suppression.', 'err'); });
+  }).catch(function(e){ toast('Vidéo non supprimée : '+e.message, 'err'); });
 };
 
 /* ══════════ VALIDATION HUMAINE DES MÉDIAS ══════════

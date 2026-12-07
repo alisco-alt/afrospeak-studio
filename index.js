@@ -176,11 +176,11 @@ async function doctor() {
   say.banner();
   console.log(`${c.b}Diagnostic de l'environnement${c.r}\n`);
 
-  // FFmpeg
+  // FFmpeg : une commande qui échoue doit rester un échec du diagnostic.
   try {
-    const { stderr } = await util.ffmpeg(['-version'], { loglevel: 'info' }).catch(e => ({ stderr: e.stderr || '' }));
+    await util.run(util.FFMPEG, ['-version'], { timeout: 15000 });
     say.ok(`FFmpeg   ${c.grey}${util.FFMPEG}${c.r}`);
-  } catch (e) { say.err('FFmpeg introuvable'); }
+  } catch (e) { say.err(`FFmpeg indisponible (${String(e.message).slice(0, 120)})`); }
   try {
     await util.run(util.FFPROBE, ['-version']);
     say.ok(`FFprobe  ${c.grey}disponible${c.r}`);

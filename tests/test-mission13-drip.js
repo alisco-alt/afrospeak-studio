@@ -5,18 +5,6 @@ const path = require('path');
 const { PollinationsQueue, extraireRetryAfter, ESPACEMENT_MIN_MS } = require('../lib/pollinationsQueue');
 const { appliquerCooldownPollinations } = require('../lib/aiassets');
 
-// Référence de comparaison : commit de base de la mission (c0075ca) absent du
-// clone local → repli sur arena/mission12 puis HEAD^ pour garder l'intention
-// du test (aucune dérive de qualification/QC depuis M12).
-function gitShowBaseline(relPath) {
-  const { execFileSync } = require('child_process');
-  const candidates = ['c0075ca:' + relPath, 'arena/mission12:' + relPath, 'HEAD^:' + relPath];
-  for (const spec of candidates) {
-    try { return execFileSync('git', ['show', spec], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (_) { /* candidat suivant */ }
-  }
-  throw new Error('baseline introuvable pour ' + relPath);
-}
-
 let ok = 0;
 let ko = 0;
 async function test(name, fn) {
@@ -133,14 +121,18 @@ async function test(name, fn) {
     // fichier → le tripwire « identique à M12 » devient un CONTRAT : les seuils hérités
     // restent byte-identiques, les ajouts M23 sont présents, et l'application du mix
     // reste OPT-IN (blocage seulement quand le pipeline passe les seuils explicitement).
-    const baseline = gitShowBaseline('lib/sourcing.js');
-    for (const cle of ['banquesMin', 'mediaReelMin', 'aiPremiumMin', 'visuelsDistinctsMin',
-      'reuseMax', 'abstraitMax', 'fondEditorialMax', 'fondEditorialPlancherReel']) {
-      const motif = new RegExp(cle + ':\\s*[0-9.]+');
-      const attendu = baseline.match(motif);
+    // Contrat direct des seuils documentés, sans dépendre de commits
+    // historiques absents des clones de travail superficiels.
+    const attendus = {
+      banquesMin: 0.5, mediaReelMin: 0.5, aiPremiumMin: 0,
+      visuelsDistinctsMin: 0.5, reuseMax: 1, abstraitMax: 0.4,
+      fondEditorialMax: 0.1, fondEditorialPlancherReel: 0.5,
+    };
+    for (const [cle, valeur] of Object.entries(attendus)) {
+      const motif = new RegExp(cle + ':\\s*([0-9.]+)');
       const actuel = sourcing.match(motif);
-      assert.ok(attendu && actuel, `seuil ${cle} introuvable`);
-      assert.strictEqual(actuel[0], attendu[0], `seuil hérité modifié : ${cle}`);
+      assert.ok(actuel, `seuil ${cle} introuvable`);
+      assert.strictEqual(Number(actuel[1]), valeur, `seuil contractuel modifié : ${cle}`);
     }
     assert.match(sourcing, /reelEditorialMin: 0\.40, presseArchiveMin: 0\.15, stockMax: 0\.50/,
       'seuils mix M23 (documentaire) absents');
