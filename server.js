@@ -436,7 +436,18 @@ app.post('/api/projects/:id/run', wrap(async (req, res) => {
   ok(res, { started: true, queue: job });
 }));
 
-app.post('/api/projects/:id/cancel', (req, res) => ok(res, { cancelled: pipeline.cancel(req.params.id) }));
+app.post('/api/projects/:id/cancel', wrap(async (req, res) => {
+  const id = req.params.id;
+  const state = queue.cancel(id);
+  if (state === 'dequeued') {
+    const project = pipeline.markCancelled(id);
+    await db.updateVideo(id, { status: 'cancelled', step: 'Annulé', error: 'Annulé avant le démarrage du rendu' });
+    return ok(res, { cancelled: true, state: 'cancelled', project });
+  }
+  if (state === 'cancelling') return ok(res, { cancelled: true, state: 'cancelling' });
+  const project = pipeline.loadProject(id);
+  return fail(res, Object.assign(new Error(`Aucune tâche annulable (état: ${project?.status || 'introuvable'}).`), { status: 409 }), 409);
+}));
 
 /* Reprend le rendu d'un projet interrompu (skip script/media/voice). */
 app.post('/api/projects/:id/resume', wrap(async (req, res) => {
@@ -667,7 +678,8 @@ function publicProject(p) {
       queryAlt: s.queryAlt, kind: s.kind, onscreen: s.onscreen, figure: s.figure,
       lowerThird: s.lowerThird, duration: s.duration, audioStart: s.audioStart,
       credit: s.credit, sectionHeading: s.sectionHeading, sectionKind: s.sectionKind,
-      assetLocked: s.assetLocked,
+      visualSearchPlan: s.visualSearchPlan || null, visualVerification: s.visualVerification || null,
+      mediaCredit: s.mediaCredit || null, assetLocked: s.assetLocked,
       asset: s.asset ? {
         provider: s.asset.provider, author: s.asset.author, license: s.asset.license,
         pageUrl: s.asset.pageUrl, title: s.asset.title,
@@ -789,6 +801,11 @@ async function bootstrap() {
   await queue.restore(async record => {
     const [video, project] = await Promise.all([db.getVideo(record.id), Promise.resolve(pipeline.loadProject(record.id))]);
     if (!video || !project || (record.userId && video.user_id !== record.userId)) return;
+    if (record.cancelRequested || record.status === 'cancelling') {
+      pipeline.markCancelled(record.id);
+      await db.updateVideo(record.id, { status: 'cancelled', step: 'Annulé', error: 'Annulé avant le redémarrage' });
+      return;
+    }
     if (['done', 'cancelled'].includes(project.status) || project.status === 'awaiting_review') return;
     const voicesReady = Array.isArray(project.storyboard) && project.storyboard.length > 0
       && project.storyboard.every(shot => shot.voice && shot.voice.file && fs.existsSync(shot.voice.file));

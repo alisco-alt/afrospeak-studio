@@ -1853,6 +1853,15 @@ window.reviewStoryboard = function(id){
     var sb = j.storyboard || {};
     var shots = sb.shots || [];
     var avecVisuel = shots.filter(function(s){ return s.asset && s.asset.file; }).length;
+    var auditFailures = (sb.mediaVerification && sb.mediaVerification.failures) || [];
+    var reviewNeeded = auditFailures.filter(function(f){ return f.needsHumanReview; });
+    var verificationNotice = reviewNeeded.length
+      ? '<div style="padding:10px 12px;margin:0 0 12px;border:1px solid #d7a84b;border-radius:8px;color:#f2ce83;font-size:12px">'+
+        '<b>Validation humaine nécessaire — '+reviewNeeded.length+' plan(s)</b><br>'+reviewNeeded.slice(0,4).map(function(f){
+          return 'Plan '+esc(String(f.plan))+': '+esc(String(f.status||f.verdict||'à revoir'))+' · '+esc(String(f.reason||''));
+        }).join('<br>')+
+        '<br>Le bouton Approuver ne contourne pas la vérification : remplacez les plans signalés ou la preuve sera contrôlée à nouveau.'+
+        '</div>' : '';
 
     var cases = shots.map(function(s){
       var a = s.asset || {};
@@ -1877,7 +1886,7 @@ window.reviewStoryboard = function(id){
       '<div style="display:flex;gap:18px;margin-bottom:14px;font-size:13px;color:var(--txt-2)">'+
         '<span><b style="color:var(--txt)">'+shots.length+'</b> plans</span>'+
         '<span><b style="color:var(--txt)">'+avecVisuel+'/'+shots.length+'</b> visuels</span>'+
-      '</div>'+
+      '</div>'+verificationNotice+
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;'+
         'max-height:52vh;overflow:auto;padding-right:4px">'+cases+'</div>'+
       '<div class="btns" style="margin-top:16px">'+

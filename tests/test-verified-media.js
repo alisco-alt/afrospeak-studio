@@ -46,9 +46,10 @@ async function test(name, fn) {
       assert.equal(require('../lib/media').defaultProviders().includes('shutterstock'), false);
     });
 
-    await test('verdicts acceptent uniquement les tokens stricts MATCH / NO_MATCH', () => {
-      assert.deepEqual(verified.normalizeVerdict('MATCH'), { verdict: 'MATCH', reason: '' });
-      assert.deepEqual(verified.normalizeVerdict('NO_MATCH'), { verdict: 'NO_MATCH', reason: '' });
+    await test('verdicts stricts distinguent conformité, partiel, hors-sujet et revue humaine', () => {
+      for (const token of ['MATCH', 'PARTIAL', 'NO_MATCH', 'UNCERTAIN', 'HUMAN_REVIEW']) {
+        assert.deepEqual(verified.normalizeVerdict(token), { verdict: token, reason: '' });
+      }
       for (const invalid of ['', 'match', 'MATCH.', 'MATCH because it looks relevant', 'ERROR', null]) {
         assert.equal(verified.normalizeVerdict(invalid).verdict, null, String(invalid));
       }
@@ -59,7 +60,7 @@ async function test(name, fn) {
       const productionAsset = { ...asset, fixtureOnly: false };
       for (const [verifier, expected] of [
         [async () => 'NO_MATCH', 'NO_MATCH'],
-        [async () => 'MATCH: confiance 99%', 'INVALID'],
+        [async () => 'MATCH: confiance 99%', 'HUMAN_REVIEW'],
         [async () => { throw new Error('vision unavailable'); }, 'ERROR'],
       ]) {
         const result = await verified.verifyAsset({ narration, asset: productionAsset, verifier, extract });
@@ -96,7 +97,7 @@ async function test(name, fn) {
       assert.equal(mismatch.audit[0].verdict, 'NO_MATCH');
     });
 
-    await test('vidéo vérifiée sur plusieurs images; un point NO_MATCH fait échouer avec audit incertain', async () => {
+    await test('vidéo multi-images examine tout le contexte et classe un frame atypique en partiel à revoir', async () => {
       const videoAsset = { ...asset, fixtureOnly: false, kind: 'video' };
       const points = [], checks = [];
       const extract = async (file, at) => {
@@ -112,9 +113,11 @@ async function test(name, fn) {
       const uncertain = await verified.verifyAsset({ narration, asset: videoAsset, seconds: 8, extract,
         verifier: async ({ frameIndex }) => frameIndex === 2 ? 'NO_MATCH' : 'MATCH' });
       assert.equal(uncertain.ok, false);
-      assert.equal(uncertain.confidence, 0.5);
+      assert.equal(uncertain.confidence, 0.75);
+      assert.equal(uncertain.verdict, 'PARTIAL');
+      assert.equal(uncertain.status, 'partial_match');
       assert.equal(uncertain.needsHumanReview, true);
-      assert.equal(uncertain.framesExamined.length, 2);
+      assert.equal(uncertain.framesExamined.length, 4);
       assert.equal(new Set(points).size >= 4, true);
     });
 
@@ -149,21 +152,24 @@ async function test(name, fn) {
       assert.match(child.stdout, /aucun réseau ni modèle appelé/);
     });
 
-    await test('production search reçoit la narration intacte; mauvais candidat est journalisé puis rejeté', async () => {
+    await test('recherche structurée interroge plusieurs angles et rejette chaque candidat hors sujet', async () => {
       const inputs = [];
       const candidate = { ...asset, kind: 'video', fixtureOnly: false };
       const result = await verified.acquireForNarration({
-        narration, seconds: 4, adapters: {
+        narration, topic: 'Port d’Abidjan et exportations de cacao', seconds: 4, adapters: {
           search: async text => { inputs.push(text); return [candidate]; },
           download: async value => ({ ...value }),
           extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: false, duration: 8 } }),
           verify: async () => 'NO_MATCH',
         },
       });
-      assert.deepEqual(inputs, [narration]);
+      const plan = verified.visualSearchPlan(narration, 'Port d’Abidjan et exportations de cacao');
+      assert.deepEqual(inputs, plan.searchQueries.slice(0, 4));
+      assert(inputs.length > 1);
       assert.equal(result.asset, null);
       assert.equal(result.audit.length, 1);
-      assert.match(result.audit[0].reason, /NO_MATCH/);
+      assert.equal(result.visualPlan.sequenceType, 'commercial_port_operations');
+      assert.equal(result.audit[0].verdict, 'NO_MATCH');
     });
 
     await test('acquisition examine plusieurs vidéos, les classe avant les photos et choisit le meilleur', async () => {
@@ -183,7 +189,7 @@ async function test(name, fn) {
         extract: async (file, at) => ({ file, seconds: at, info: { hasVideo: true, isImage: false, duration: 15, width: 1920, height: 1080 } }),
         verify: async () => 'MATCH',
       } });
-      assert.deepEqual(searched, [narration]);
+      assert.deepEqual(searched, verified.visualSearchPlan(narration).searchQueries.slice(0, 4));
       assert.deepEqual(downloaded, ['clip-b', 'clip-a']);
       assert(result.asset, JSON.stringify(result.audit));
       assert.equal(result.asset.id, 'clip-b');
@@ -200,6 +206,38 @@ async function test(name, fn) {
       const allowed = await verified.verifyStoryboard([{ narration, duration: 5, asset: photo, visualIntent: 'photograph' }], { extract, verifier: async () => 'MATCH' });
       assert.equal(allowed.ok, true);
       assert.equal(allowed.plans[0].media.category, 'photograph');
+    });
+
+    await test('fiche de direction visuelle produit sujet, contexte et requêtes alternatives portuaires', () => {
+      const plan = verified.visualSearchPlan('Le port d’Abidjan joue un rôle majeur dans les exportations ivoiriennes de cacao.');
+      assert.equal(plan.geography, 'Abidjan');
+      assert.equal(plan.sequenceType, 'commercial_port_operations');
+      assert.equal(plan.searchQueries.length >= 4, true);
+      assert.match(plan.searchQueries.join(' | '), /navires commerciaux et conteneurs/);
+      assert.match(plan.searchQueries.join(' | '), /chargement exportation/);
+      assert(plan.mustHave.length >= 1);
+    });
+
+    await test('preuve réutilisée seulement si hash du média ET narration restent identiques', async () => {
+      const photo = { ...asset, fixtureOnly: false, kind: 'image', info: { isImage: true, hasVideo: true, duration: 0 } };
+      const shot = { index: 0, narration: 'La scène montre le port d’Abidjan.', duration: 4, asset: photo, visualIntent: 'photograph' };
+      const extract = async file => ({ file, seconds: 0, info: photo.info });
+      let calls = 0;
+      const verify = async () => { calls++; return 'MATCH'; };
+      const first = await verified.verifyStoryboard([shot], { extract, verifier: verify });
+      assert.equal(first.ok, true);
+      const second = await verified.verifyStoryboard([shot], { extract, verifier: verify });
+      assert.equal(second.plans[0].proofReused, true);
+      assert.equal(calls, 1);
+      shot.narration = 'Les navires chargent les conteneurs du port.';
+      const changedNarration = await verified.verifyStoryboard([shot], { extract, verifier: verify });
+      assert.equal(changedNarration.ok, true);
+      assert.equal(changedNarration.plans[0].proofReused, false);
+      fs.appendFileSync(image, Buffer.from([1]));
+      const changedFile = await verified.verifyStoryboard([shot], { extract, verifier: verify });
+      assert.equal(changedFile.ok, true);
+      assert.equal(changedFile.plans[0].proofReused, false);
+      assert.equal(calls, 3);
     });
 
     await test('verifyStoryboard refuse un storyboard vide', async () => {

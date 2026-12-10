@@ -125,7 +125,8 @@ ${c.b}PRODUCTION${c.r}
   --script <fichier>       Production à partir d’un script TXT/JSON
   --output <fichier.mp4>   Sortie (ne doit pas exister)
   --channel <id>           Profil de chaîne (défaut : afrospeak)
-  --vision-model <nom>     Modèle vision Ollama local (défaut : qwen2.5vl:7b)
+  --vision-provider <id>   auto | ollama | openrouter | groq
+  --vision-model <nom>     Modèle multimodal vérifié (défaut : auto)
   --offline                Mode fixture sans réseau/modèle (tests seulement)
   --offline-fixtures <json>Fixtures locales pour le contrat média en mode offline
   --strict                 Bloque aussi le pipeline historique si QC en échec
@@ -220,6 +221,18 @@ async function doctor() {
     }
   }
 
+  // Vision: sonde de capacité image et disponibilité réelle du fournisseur.
+  try {
+    const vision = await require('./lib/visionProvider').diagnose();
+    if (vision.ready) {
+      for (const engine of vision.available) say.ok(`Vision ${engine.provider} · ${engine.model} (${engine.costPolicy})`);
+      say.info('La sélection a confirmé une entrée multimodale image; seul un appel d’inférence confirme le chemin complet.');
+    } else {
+      say.err('Aucun moteur vision image fonctionnel détecté. Configurez un modèle Ollama visuel ou activez un fournisseur cloud compatible.');
+      for (const row of vision.failures) say.warn(`${row.provider}: ${row.reason}`);
+    }
+  } catch (error) { say.err(`Diagnostic vision impossible: ${error.message}`); }
+
   // Voix
   const voices = tts.availableProviders().filter(v => v !== 'silence');
   say.ok(`Voix off ${c.grey}${voices.join(', ')}${c.r}`);
@@ -309,7 +322,8 @@ function briefFromArgs(a, topic) {
     channelId,
     channel: config.channel(),
     requireVerifiedMedia: true,
-    visionModel: typeof a['vision-model'] === 'string' ? a['vision-model'] : 'qwen2.5vl:7b',
+    visionProvider: typeof a['vision-provider'] === 'string' ? a['vision-provider'] : 'auto',
+    visionModel: typeof a['vision-model'] === 'string' ? a['vision-model'] : 'auto',
     offlineMedia: !!a.offline,
     offlineFixturesPath: typeof a['offline-fixtures'] === 'string' ? path.resolve(a['offline-fixtures']) : '',
   };
