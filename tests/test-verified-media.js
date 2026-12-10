@@ -1,0 +1,241 @@
+'use strict';
+const assert = require('assert');
+const fs = require('fs');
+const os = require('os');
+const path = require('path');
+const verified = require('../lib/verifiedMedia');
+
+let ok = 0, ko = 0;
+async function test(name, fn) {
+  try { await fn(); ok++; console.log(`  ✓ ${name}`); }
+  catch (error) { ko++; console.error(`  ✗ ${name}: ${error.stack || error}`); }
+}
+
+(async () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'verified-media-'));
+  try {
+    const image = path.join(dir, 'real-fixture.png');
+    // 1×1 valid PNG fixture, local-only: no source or vision network calls.
+    fs.writeFileSync(image, Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+/l2sAAAAASUVORK5CYII=', 'base64'));
+    const narration = 'Les cabosses de cacao mûrissent sur les troncs des cacaoyers.';
+    const asset = {
+      file: image, title: 'Cocoa pods on tree', provider: 'Offline fixture',
+      url: 'https://fixture.invalid/media.png', pageUrl: 'https://fixture.invalid/source',
+      author: 'Fixture author', license: 'CC BY 4.0', licenseUrl: 'https://creativecommons.org/licenses/by/4.0/',
+      fixtureOnly: true,
+    };
+    const fixtures = [{ narration, asset, verdict: 'MATCH' }];
+
+    await test('normalisation des métadonnées historiques compacte bien les espaces', () => {
+      assert.equal(require('../lib/localProduction').clean(' Auteur\n\t et titre '), 'Auteur et titre');
+    });
+
+    await test('classificateur typé couvre médias éditoriaux et illustrations', () => {
+      const classify = verified.classifyMedia;
+      assert.equal(classify({ kind: 'video' }, { hasVideo: true }), 'documentary_video');
+      assert.equal(classify({ provider: 'Internet Archive', kind: 'video' }, { hasVideo: true }), 'archival_video');
+      assert.equal(classify({ kind: 'image' }, { isImage: true }), 'photograph');
+      assert.equal(classify({ mediaCategory: 'carte géographique' }), 'map');
+      assert.equal(classify({ mediaCategory: 'graphique' }), 'graphic');
+      assert.equal(classify({ mediaCategory: 'infographie' }), 'infographic');
+      assert.equal(classify({ mediaCategory: 'animation explicative' }), 'explanatory_animation');
+      assert.equal(classify({ mediaCategory: 'illustration générée' }), 'generated_illustration');
+    });
+
+    await test('la recherche par défaut n’inclut aucun fournisseur payant', () => {
+      assert.equal(require('../lib/media').defaultProviders().includes('shutterstock'), false);
+    });
+
+    await test('verdicts acceptent uniquement les tokens stricts MATCH / NO_MATCH', () => {
+      assert.deepEqual(verified.normalizeVerdict('MATCH'), { verdict: 'MATCH', reason: '' });
+      assert.deepEqual(verified.normalizeVerdict('NO_MATCH'), { verdict: 'NO_MATCH', reason: '' });
+      for (const invalid of ['', 'match', 'MATCH.', 'MATCH because it looks relevant', 'ERROR', null]) {
+        assert.equal(verified.normalizeVerdict(invalid).verdict, null, String(invalid));
+      }
+    });
+
+    await test('erreur modèle, token inconnu et NO_MATCH échouent fermés', async () => {
+      const extract = async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } });
+      const productionAsset = { ...asset, fixtureOnly: false };
+      for (const [verifier, expected] of [
+        [async () => 'NO_MATCH', 'NO_MATCH'],
+        [async () => 'MATCH: confiance 99%', 'INVALID'],
+        [async () => { throw new Error('vision unavailable'); }, 'ERROR'],
+      ]) {
+        const result = await verified.verifyAsset({ narration, asset: productionAsset, verifier, extract });
+        assert.equal(result.ok, false);
+        assert.equal(result.verdict, expected);
+      }
+    });
+
+    await test('signature narration-led et offline fixture ne touchent jamais au réseau', async () => {
+      let searched = 0, downloaded = 0, visionCalled = 0;
+      const result = await verified.acquireForNarration({
+        narration, offline: true, fixtures, seconds: 5,
+        adapters: {
+          search: async () => { searched++; throw new Error('network forbidden'); },
+          download: async () => { downloaded++; throw new Error('network forbidden'); },
+          verify: async () => { visionCalled++; throw new Error('fixture should replace vision'); },
+          extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }),
+        },
+      });
+      assert.equal(result.asset.visualVerification.verdict, 'MATCH');
+      assert.equal(result.asset.visualVerification.mode, 'fixture');
+      assert.equal(result.credit.narration, narration);
+      assert.equal(result.credit.pageUrl, asset.pageUrl);
+      assert.equal(result.credit.secondsUsed, 5);
+      assert.equal(searched + downloaded + visionCalled, 0);
+      const mismatch = await verified.acquireForNarration({
+        narration, offline: true, fixtures: [{ narration, asset, verdict: 'NO_MATCH' }],
+        adapters: {
+          search: async () => { throw new Error('must not search'); },
+          extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }),
+        },
+      });
+      assert.equal(mismatch.asset, null);
+      assert.equal(mismatch.audit[0].verdict, 'NO_MATCH');
+    });
+
+    await test('vidéo vérifiée sur plusieurs images; un point NO_MATCH fait échouer avec audit incertain', async () => {
+      const videoAsset = { ...asset, fixtureOnly: false, kind: 'video' };
+      const points = [], checks = [];
+      const extract = async (file, at) => {
+        points.push(at);
+        return { file: image, seconds: at, info: { hasVideo: true, isImage: false, duration: 12 } };
+      };
+      const good = await verified.verifyAsset({ narration, asset: videoAsset, seconds: 8, extract,
+        verifier: async ({ frameIndex }) => { checks.push(frameIndex); return 'MATCH'; } });
+      assert.equal(good.ok, true);
+      assert.equal(good.framesExamined.length, 4);
+      assert.equal(good.asset.mediaCategory, 'documentary_video');
+      assert.equal(good.confidence, 1);
+      const uncertain = await verified.verifyAsset({ narration, asset: videoAsset, seconds: 8, extract,
+        verifier: async ({ frameIndex }) => frameIndex === 2 ? 'NO_MATCH' : 'MATCH' });
+      assert.equal(uncertain.ok, false);
+      assert.equal(uncertain.confidence, 0.5);
+      assert.equal(uncertain.needsHumanReview, true);
+      assert.equal(uncertain.framesExamined.length, 2);
+      assert.equal(new Set(points).size >= 4, true);
+    });
+
+    await test('carte explicative sourcée est typée sans emprunter les métadonnées d’une vidéo', async () => {
+      const map = { file: image, mediaCategory: 'map', illustrativeOnly: true, factSource: 'Source: données publiques', provider: 'AfroSpeak graphics' };
+      const accepted = await verified.verifyAsset({ narration: 'La carte situe Abidjan.', asset: map,
+        extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }),
+        verifier: async () => 'MATCH' });
+      assert.equal(accepted.ok, true);
+      assert.equal(accepted.asset.mediaCategory, 'map');
+      const generated = await verified.verifyAsset({ narration, asset: { ...asset, generated: true, fixtureOnly: false },
+        extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }), verifier: async () => 'MATCH' });
+      assert.equal(generated.ok, false);
+      assert.match(generated.reason, /IA\/fond\/fixture/);
+      const mislabeled = await verified.verifyAsset({ narration, asset: { ...asset, fixtureOnly: false, provider: 'AI generated illustration' },
+        extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }), verifier: async () => 'MATCH' });
+      assert.equal(mislabeled.ok, false);
+      assert.match(mislabeled.reason, /IA\/fond\/fixture/);
+    });
+
+    await test('CLI --offline consomme le fixture local sans appeler modèle/source', async () => {
+      const fixturesFile = path.join(dir, 'offline-fixtures.json');
+      fs.writeFileSync(fixturesFile, JSON.stringify({ plans: [{
+        narration, verdict: 'MATCH', frameFile: path.basename(image), seconds: 5,
+        asset: { ...asset, file: path.basename(image) },
+      }] }));
+      const child = require('child_process').spawnSync(process.execPath,
+        [path.join(__dirname, '../index.js'), '--offline', '--offline-fixtures', fixturesFile],
+        { encoding: 'utf8', timeout: 15000 });
+      assert.equal(child.status, 0, child.stderr);
+      assert.match(child.stdout, /MATCH/);
+      assert.match(child.stdout, /aucun réseau ni modèle appelé/);
+    });
+
+    await test('production search reçoit la narration intacte; mauvais candidat est journalisé puis rejeté', async () => {
+      const inputs = [];
+      const candidate = { ...asset, kind: 'video', fixtureOnly: false };
+      const result = await verified.acquireForNarration({
+        narration, seconds: 4, adapters: {
+          search: async text => { inputs.push(text); return [candidate]; },
+          download: async value => ({ ...value }),
+          extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: false, duration: 8 } }),
+          verify: async () => 'NO_MATCH',
+        },
+      });
+      assert.deepEqual(inputs, [narration]);
+      assert.equal(result.asset, null);
+      assert.equal(result.audit.length, 1);
+      assert.match(result.audit[0].reason, /NO_MATCH/);
+    });
+
+    await test('acquisition examine plusieurs vidéos, les classe avant les photos et choisit le meilleur', async () => {
+      const downloaded = [], searched = [];
+      const candidates = [
+        { ...asset, kind: 'image', id: 'still', fixtureOnly: false },
+        { ...asset, file: undefined, fixtureOnly: false, kind: 'video', id: 'clip-a', url: 'https://fixture.invalid/a.mp4', info: { duration: 5 }, _rel: .4 },
+        { ...asset, file: undefined, fixtureOnly: false, kind: 'video', id: 'clip-b', url: 'https://fixture.invalid/b.mp4', info: { duration: 15 }, _rel: .9 },
+      ];
+      const result = await verified.acquireForNarration({ narration, seconds: 6, adapters: {
+        search: async text => { searched.push(text); return candidates; },
+        download: async candidate => {
+          downloaded.push(candidate.id);
+          const file = path.join(dir, `${candidate.id}.png`); fs.copyFileSync(image, file);
+          return { ...candidate, file, info: candidate.info };
+        },
+        extract: async (file, at) => ({ file, seconds: at, info: { hasVideo: true, isImage: false, duration: 15, width: 1920, height: 1080 } }),
+        verify: async () => 'MATCH',
+      } });
+      assert.deepEqual(searched, [narration]);
+      assert.deepEqual(downloaded, ['clip-b', 'clip-a']);
+      assert(result.asset, JSON.stringify(result.audit));
+      assert.equal(result.asset.id, 'clip-b');
+      assert.equal(result.asset.mediaCategory, 'documentary_video');
+      assert.equal(result.audit.filter(row => row.verdict === 'MATCH').length, 2);
+    });
+
+    await test('une photographie est acceptée seulement avec intention fixe explicite', async () => {
+      const photo = { ...asset, fixtureOnly: false, kind: 'image', info: { isImage: true, hasVideo: true, duration: 0 } };
+      const extract = async file => ({ file, seconds: 0, info: photo.info });
+      const denied = await verified.verifyStoryboard([{ narration, duration: 5, asset: photo }], { extract, verifier: async () => 'MATCH' });
+      assert.equal(denied.ok, false);
+      assert.match(denied.failures[0].reason, /intention éditoriale explicite/);
+      const allowed = await verified.verifyStoryboard([{ narration, duration: 5, asset: photo, visualIntent: 'photograph' }], { extract, verifier: async () => 'MATCH' });
+      assert.equal(allowed.ok, true);
+      assert.equal(allowed.plans[0].media.category, 'photograph');
+    });
+
+    await test('verifyStoryboard refuse un storyboard vide', async () => {
+      const report = await verified.verifyStoryboard([]);
+      assert.equal(report.ok, false);
+      assert.equal(report.failures[0].reason, 'storyboard vide: aucun plan à vérifier');
+    });
+
+    await test('verifyStoryboard admet un MATCH et dresse chaque plan absent/NO_MATCH', async () => {
+      const secondFile = path.join(dir, 'second.png'); fs.copyFileSync(image, secondFile);
+      const shots = [
+        { index: 0, narration, duration: 4, asset: { ...asset, fixtureOnly: false } },
+        { index: 1, narration: 'Narration sans visuel.', duration: 3, asset: null },
+        { index: 2, narration: 'Un port africain.', duration: 2, asset: { ...asset, file: secondFile, fixtureOnly: false } },
+      ];
+      const report = await verified.verifyStoryboard(shots, {
+        verifier: async ({ narration: text }) => text === narration ? 'MATCH' : 'NO_MATCH',
+        extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }),
+      });
+      assert.equal(report.ok, false);
+      assert.equal(report.accepted, 1);
+      assert.deepEqual(report.failures.map(row => row.plan), [2, 3]);
+      assert.equal(shots[0].mediaCredit.secondsUsed, 4);
+      assert.equal(shots[0].visualVerification.verdict, 'MATCH');
+    });
+
+    await test('crédits par plan incluent URL, auteur, licence et secondes utilisées', async () => {
+      const record = await verified.verifyAsset({ narration, asset, offline: true, fixtures,
+        extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }) });
+      assert(record.ok);
+      assert.deepEqual(Object.keys(record.credit).filter(k => ['url','pageUrl','author','license','secondsUsed'].includes(k)).sort(),
+        ['author','license','pageUrl','secondsUsed','url']);
+    });
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+  console.log(`\nRésultat : ${ok} ok, ${ko} ko`);
+  process.exitCode = ko ? 1 : 0;
+})().catch(error => { console.error(error); process.exitCode = 1; });

@@ -96,7 +96,7 @@ for b in BEATS:
 
 shot = {'id': 'af-mauritanie', 'title': 'Mauritanie : la diaspora appelÃ©e Ã  investir',
         'template': 'cinematic', 'fps': FPS, 'durationInFrames': frames,
-        'brand': {'logo': 'brand/logo.png', 'mark': 'brand/logo-mark.png', 'showLogo': True, 'watermark': True},
+        'brand': {'logo': 'brand/logo.png', 'mark': 'brand/logo-mark.png', 'showLogo': False, 'watermark': False},
         'sources': [{'label': 'Presse', 'value': 'RFI Afrique, 22/11/2026'},
                     {'label': 'Institutions', 'value': 'FIDA Â· Banque mondiale Â· Forum des diasporas (oct. 2026)'}],
         'beats': BEATS}

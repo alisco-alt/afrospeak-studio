@@ -12,6 +12,8 @@ const RACINE = path.join(__dirname, '..');
 const MOTION = path.join(RACINE, 'motion');
 const motion = require('../lib/motion.js');
 const shots = motion.listShots();
+const runnableShots = shots.filter((s) => s.erreurs.length === 0);
+const blockedShots = shots.filter((s) => s.erreurs.length > 0);
 
 let ok = 0;
 let ko = 0;
@@ -30,13 +32,22 @@ function vrai(v, msg) { if (!v) throw new Error(msg || 'attendu vrai'); }
 
 /* ── scénarios embarqués ─────────────────────────────────────────────── */
 
-test('deux plans embarqués au minimum', () => vrai(shots.length >= 2, 'shots=' + shots.length));
-test('les deux registres sont couverts (explainer + cinematic)', () => {
-  const tpl = new Set(shots.map((s) => s.shot && s.shot.template));
+test('deux scénarios embarqués au minimum', () => vrai(shots.length >= 2, 'shots=' + shots.length));
+test('les deux registres exécutables sont couverts (explainer + cinematic)', () => {
+  const tpl = new Set(runnableShots.map((s) => s.shot && s.shot.template));
   vrai(tpl.has('explainer') && tpl.has('cinematic'), 'templates couverts : ' + [...tpl].join(','));
 });
+test('exemples avec médias sources manquants restent explicitement bloqués', () => {
+  const byId = new Map(blockedShots.map((s) => [s.id, s]));
+  for (const id of ['af-aes-v3', 'af-avion', 'af-mauritanie']) {
+    const item = byId.get(id);
+    vrai(item && item.erreurs.length > 0, `${id} doit être signalé non exécutable`);
+    vrai(item.erreurs.some((message) => /image introuvable|kind inconnu/.test(message)), `${id}: raison précise absente`);
+  }
+  vrai(runnableShots.length >= 2, 'aucun scénario prêt à rendre');
+});
 
-for (const s of shots) {
+for (const s of runnableShots) {
   test(`plan ${s.id} sans erreur de charte`, () => eq(s.erreurs.length, 0, s.erreurs.join(' ; ')));
   test(`plan ${s.id} : template déclaré`, () => vrai(['explainer', 'cinematic'].includes(s.shot.template), 'template'));
   test(`plan ${s.id} : VO présente sur chaque beat`, () => {

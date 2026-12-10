@@ -7,8 +7,8 @@
  "brand": {
   "logo": "brand/logo.png",
   "mark": "brand/logo-mark.png",
-  "showLogo": true,
-  "watermark": true
+  "showLogo": false,
+  "watermark": false
  },
  "sources": [
   {

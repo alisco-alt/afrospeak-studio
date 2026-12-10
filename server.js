@@ -46,6 +46,7 @@ const scriptwriter = require('./lib/scriptwriter');
 const mediaLib = require('./lib/media');
 const tts = require('./lib/tts');
 const pipeline = require('./lib/pipeline');
+const productionEngine = require('./lib/productionEngine');
 const autopilot = require('./lib/autopilot');
 const social = require('./lib/social');
 const llm = require('./lib/llm');
@@ -114,20 +115,19 @@ app.use((req, res, next) => {
 /* Session : attache req.user si un JWT valide est présent */
 app.use(auth.attach);
 
-/* ACCÈS LIBRE (défaut) : aucune connexion requise, l'app s'ouvre sur /.
-   Toutes les requêtes sont rattachées au compte propriétaire.
-   Pour réactiver l'authentification multi-comptes : REQUIRE_AUTH=1 */
+/* Authentification fermée par défaut. Le mode mono-utilisateur est une
+   option explicite d'installation locale (SINGLE_USER=1), jamais implicite. */
 app.use(async (req, res, next) => {
-  if (!req.user && process.env.REQUIRE_AUTH !== '1') {
-    try { req.user = await auth.ensureSingleUser(); } catch (e) {}
+  if (!req.user && process.env.SINGLE_USER === '1') {
+    try { req.user = await auth.ensureSingleUser(); } catch (e) { return next(e); }
   }
   next();
 });
 
-/* En accès libre + cross-origin, le cookie peut ne pas suivre (Safari, ITP…).
-   On pose alors le jeton dans l'en-tête de réponse : le front le mémorise. */
+/* En mode mono-utilisateur explicite + cross-origin, le cookie peut ne pas
+   suivre (Safari, ITP…). On pose alors un jeton en en-tête. */
 app.use(async (req, res, next) => {
-  if (req.user && process.env.REQUIRE_AUTH !== '1' && !auth.readToken(req)) {
+  if (req.user && process.env.SINGLE_USER === '1' && !auth.readToken(req)) {
     try {
       const t = await auth.signToken(req.user);
       res.setHeader('X-AfroSpeak-Token', t);
@@ -139,8 +139,21 @@ app.use(async (req, res, next) => {
 
 /* Routes SaaS : /api/auth/*, /api/videos/*, /api/platform */
 app.use('/api', webapp.router);
+// Any legacy API route not handled by the authenticated SaaS router is
+// protected as well; there is no anonymous fall-through into old endpoints.
+app.use('/api', auth.required);
+app.use('/api/projects/:id', (req, res, next) => {
+  Promise.resolve(db.getVideo(req.params.id)).then(record => {
+    if (!record || !req.user || record.user_id !== req.user.id) return res.status(404).json({ ok: false, error: 'Projet introuvable.' });
+    req.projectRecord = record;
+    next();
+  }).catch(next);
+});
 
 app.use(express.static(path.join(__dirname, 'public')));
+// Artifacts may contain private projects and are not public static files.
+app.use('/output', auth.required);
+app.use('/cache', auth.required);
 /* Téléchargement explicite : ?download=1 force l'enregistrement du fichier
    sous son vrai nom, plutôt que son ouverture dans un onglet. */
 app.get('/output/:name', (req, res, next) => {
@@ -213,7 +226,7 @@ app.get('/api/config', (req, res) => ok(res, {
   },
 }));
 
-app.post('/api/config', wrap(async (req, res) => {
+app.post('/api/config', auth.adminOnly, wrap(async (req, res) => {
   const patch = req.body || {};
   if (patch.keys) {
     for (const [k, v] of Object.entries(patch.keys)) {
@@ -310,7 +323,7 @@ app.get('/api/media/file', (req, res) => {
 
 app.get('/api/llm/status', wrap(async (req, res) => ok(res, { llm: await llm.status() })));
 
-app.post('/api/llm/pull', wrap(async (req, res) => {
+app.post('/api/llm/pull', auth.adminOnly, wrap(async (req, res) => {
   const name = String((req.body && req.body.model) || 'deepseek-r1:7b');
   res.set({ 'Content-Type': 'text/event-stream', 'Cache-Control': 'no-cache', Connection: 'keep-alive' });
   res.flushHeaders && res.flushHeaders();
@@ -332,14 +345,14 @@ app.get('/api/social/status', wrap(async (req, res) => ok(res, { social: await s
 
 app.get('/api/social/cookies', (req, res) => ok(res, { cookies: social.listCookies() }));
 
-app.post('/api/social/cookies', wrap(async (req, res) => {
+app.post('/api/social/cookies', auth.adminOnly, wrap(async (req, res) => {
   const { platform, content } = req.body || {};
   if (!platform || !content) throw new Error('platform et content requis');
   const r = social.saveCookies(platform, content);
   ok(res, { saved: r, status: social.cookieStatus(platform) });
 }));
 
-app.delete('/api/social/cookies/:platform', (req, res) =>
+app.delete('/api/social/cookies/:platform', auth.adminOnly, (req, res) =>
   ok(res, { deleted: social.deleteCookies(req.params.platform) }));
 
 app.post('/api/social/search', wrap(async (req, res) => {
@@ -393,12 +406,19 @@ app.post('/api/tts/preview', wrap(async (req, res) => {
 
 /* ------------------------------ Projets ------------------------------ */
 
-app.get('/api/projects', (req, res) => ok(res, { projects: pipeline.listProjects() }));
+app.get('/api/projects', wrap(async (req, res) => {
+  const videos = await db.listVideos(req.user.id, { limit: 100, offset: 0 });
+  const projects = videos.map(video => pipeline.loadProject(video.id)).filter(Boolean);
+  ok(res, { projects });
+}));
 
 app.post('/api/projects', wrap(async (req, res) => {
-  const p = pipeline.createProject(req.body || {});
+  const brief = { ...(req.body || {}), requireVerifiedMedia: true };
+  const p = productionEngine.createProject(brief);
+  await db.createVideo({ id: p.id, userId: req.user.id, topic: p.brief.topic, brief: p.brief });
   if (req.body && req.body.start !== false) {
-    pipeline.run(p.id).catch(() => {});
+    queue.enqueue({ id: p.id, userId: req.user.id,
+      run: async ({ onCancelable }) => { onCancelable(() => pipeline.cancel(p.id)); return productionEngine.run(p.id); } });
   }
   ok(res, { project: p });
 }));
@@ -411,30 +431,44 @@ app.get('/api/projects/:id', (req, res) => {
 
 app.post('/api/projects/:id/run', wrap(async (req, res) => {
   const stages = req.body && req.body.stages;
-  pipeline.run(req.params.id, stages ? { stages } : undefined).catch(() => {});
-  ok(res, { started: true });
+  const job = queue.enqueue({ id: req.params.id, userId: req.user.id,
+    run: async ({ onCancelable }) => { onCancelable(() => pipeline.cancel(req.params.id)); return productionEngine.run(req.params.id, stages ? { stages } : undefined); } });
+  ok(res, { started: true, queue: job });
 }));
 
 app.post('/api/projects/:id/cancel', (req, res) => ok(res, { cancelled: pipeline.cancel(req.params.id) }));
 
 /* Reprend le rendu d'un projet interrompu (skip script/media/voice). */
 app.post('/api/projects/:id/resume', wrap(async (req, res) => {
-  pipeline.resumeRender(req.params.id).catch(() => {});
-  ok(res, { started: true });
+  const job = queue.enqueue({ id: req.params.id, userId: req.user.id,
+    run: async ({ onCancelable }) => { onCancelable(() => pipeline.cancel(req.params.id)); return productionEngine.run(req.params.id, { stages: ['render'] }); } });
+  ok(res, { started: true, queue: job });
 }));
-app.delete('/api/projects/:id', (req, res) => ok(res, { deleted: pipeline.deleteProject(req.params.id) }));
+app.delete('/api/projects/:id', wrap(async (req, res) => {
+  if (pipeline.isRunning(req.params.id)) throw Object.assign(new Error('Arrêtez le rendu avant suppression.'), { status: 409 });
+  queue.cancel(req.params.id);
+  await db.deleteVideo(req.params.id, req.user.id);
+  ok(res, { deleted: pipeline.deleteProject(req.params.id) });
+}));
 
 /** Édition manuelle du script/storyboard. */
 app.patch('/api/projects/:id', wrap(async (req, res) => {
   const p = pipeline.loadProject(req.params.id);
   if (!p) return fail(res, new Error('introuvable'), 404);
   const b = req.body || {};
+  const scriptChanged = !!b.script;
   if (b.script) p.script = { ...p.script, ...b.script };
-  if (b.brief) p.brief = { ...p.brief, ...b.brief };
-  if (b.storyboard) p.storyboard = b.storyboard;
+  if (b.brief) p.brief = { ...p.brief, ...b.brief, requireVerifiedMedia: true };
+  p.brief.requireVerifiedMedia = true;
+  let mediaChanged = scriptChanged;
+  if (b.storyboard) { p.storyboard = b.storyboard; mediaChanged = true; }
   if (b.shot) {
     const s = (p.storyboard || []).find(x => x.index === b.shot.index);
-    if (s) Object.assign(s, b.shot);
+    if (s) { Object.assign(s, b.shot); delete s.visualVerification; delete s.mediaCredit; mediaChanged = true; }
+  }
+  if (mediaChanged) {
+    p.mediaVerification = null;
+    for (const shot of p.storyboard || []) { delete shot.visualVerification; delete shot.mediaCredit; if (shot.asset) delete shot.asset.visualVerification; }
   }
   pipeline.saveProject(p);
   ok(res, { project: publicProject(p) });
@@ -449,14 +483,13 @@ app.post('/api/projects/:id/shot/:index/media', wrap(async (req, res) => {
   const got = req.body.asset
     ? await mediaLib.download(req.body.asset)
     : await mediaLib.importUrl(req.body.url, req.body.meta || {});
-  s.asset = {
+  const updated = pipeline.replaceStoryAsset(req.params.id, Number(req.params.index), {
     file: got.file, provider: got.provider, author: got.author, pageUrl: got.pageUrl,
     license: got.license, licenseUrl: got.licenseUrl, title: got.title, url: got.url, info: got.info,
-  };
-  s.credit = (p.brief.creditPrefix ? p.brief.creditPrefix + ' ' : '') + mediaLib.creditLine(got, 'short');
-  s.assetLocked = true;
-  pipeline.saveProject(p);
-  ok(res, { shot: s });
+  });
+  updated.credit = (p.brief.creditPrefix ? p.brief.creditPrefix + ' ' : '') + mediaLib.creditLine(got, 'short');
+  pipeline.saveProject(pipeline.loadProject(req.params.id));
+  ok(res, { shot: updated });
 }));
 
 /* ── Validation des médias (checkpoint avant rendu) ── */
@@ -576,12 +609,12 @@ app.get('/api/projects/:id/stream', (req, res) => {
 /* ---------------------------- Autopilot ---------------------------- */
 
 app.get('/api/autopilot', (req, res) => ok(res, { autopilot: autopilot.status() }));
-app.post('/api/autopilot/start', wrap(async (req, res) => {
+app.post('/api/autopilot/start', auth.adminOnly, wrap(async (req, res) => {
   if (req.body && Object.keys(req.body).length) config.save({ autopilot: req.body });
   ok(res, { autopilot: autopilot.start() });
 }));
-app.post('/api/autopilot/stop', (req, res) => ok(res, { autopilot: autopilot.stop() }));
-app.post('/api/autopilot/run-now', wrap(async (req, res) => {
+app.post('/api/autopilot/stop', auth.adminOnly, (req, res) => ok(res, { autopilot: autopilot.stop() }));
+app.post('/api/autopilot/run-now', auth.adminOnly, wrap(async (req, res) => {
   autopilot.cycle({ force: true }).catch(() => {});
   ok(res, { started: true });
 }));
@@ -604,7 +637,7 @@ app.get('/api/library', (req, res) => {
   ok(res, { videos: vids });
 });
 
-app.delete('/api/library/:name', (req, res) => {
+app.delete('/api/library/:name', auth.adminOnly, (req, res) => {
   const f = path.join(DIRS.output, path.basename(req.params.name));
   if (fs.existsSync(f)) fs.unlinkSync(f);
   ok(res, { deleted: true });
@@ -753,6 +786,20 @@ async function bootstrap() {
     autopilot.bootIfEnabled();
   };
 
+  await queue.restore(async record => {
+    const [video, project] = await Promise.all([db.getVideo(record.id), Promise.resolve(pipeline.loadProject(record.id))]);
+    if (!video || !project || (record.userId && video.user_id !== record.userId)) return;
+    if (['done', 'cancelled'].includes(project.status) || project.status === 'awaiting_review') return;
+    const voicesReady = Array.isArray(project.storyboard) && project.storyboard.length > 0
+      && project.storyboard.every(shot => shot.voice && shot.voice.file && fs.existsSync(shot.voice.file));
+    await db.updateVideo(record.id, { status: 'queued', progress: Number(project.progress) || 0,
+      step: 'Reprise après redémarrage', error: null });
+    queue.enqueue({ id: record.id, userId: video.user_id,
+      run: async ({ onCancelable }) => {
+        onCancelable(() => pipeline.cancel(record.id));
+        return productionEngine.run(record.id, voicesReady ? { stages: ['render'] } : undefined);
+      } });
+  });
   demarrer();
 }
 

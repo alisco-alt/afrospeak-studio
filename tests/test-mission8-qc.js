@@ -71,13 +71,13 @@ async function main() {
       const f=path.join(dir,'asset.txt'); fs.writeFileSync(f,'source'); const m={shots:[{start:0,duration:2,asset:{file:f,sha256:qc.hash(f)}}]};
       assert(qc.timelineBound(m,2)); m.shots[0].start=.5; assert(!qc.timelineBound(m,2));m.shots[0].start=0;fs.writeFileSync(f,'modification');assert(!qc.timelineBound(m,2));
     });
-    await test('offline ne télécharge jamais un asset fourni par URL',async()=>{
+    await test('offline sans fixture explicite échoue sans aucun appel réseau',async()=>{
       const original=global.fetch;let calls=0;global.fetch=async()=>{calls++;throw new Error('réseau interdit');};
-      try { await assert.rejects(()=>local.source({subject:'port',assets:[{title:'Port Abidjan',url:'https://example.org/photo.jpg'}]},'Abidjan',dir,new Set(),true,0,[]));assert.equal(calls,0); }
+      try { await assert.rejects(()=>local.source({narration:'Le port d’Abidjan.'},'Abidjan',dir,new Set(),true,0,[],{}),/offline exige un fichier de fixtures/);assert.equal(calls,0); }
       finally {global.fetch=original;}
     });
-    await test('source hors sujet rejetée en offline sans réseau', async () => {
-      await assert.rejects(()=>local.source({subject:'cacao',assets:[{title:'Football Abidjan',file:path.join(dir,'asset.txt')}]},'Abidjan',dir,new Set(),true,0,[]),/Sourcing épuisé/);
+    await test('source offline ne substitue pas un faux candidat en l’absence de fixture', async () => {
+      await assert.rejects(()=>local.source({narration:'Le cacao pousse en forêt.'},'Abidjan',dir,new Set(),true,0,[],{}),/offline exige un fichier de fixtures/);
     });
     await test('production épuisée : retries bornés et aucune livraison', async () => {
       const out=path.join(dir,'rejected.mp4');
@@ -88,7 +88,7 @@ async function main() {
     await test('CLI --script échoué retourne un code non nul',()=>{
       const script=path.join(dir,'input.json');fs.writeFileSync(script,JSON.stringify({title:'Port',scenes:[{narration:'Le port ouvre.'}]}));
       const r=require('child_process').spawnSync(process.execPath,[path.join(__dirname,'../index.js'),'--script',script,'--piper-model',path.join(dir,'missing.onnx'),'--output',path.join(dir,'cli.mp4'),'--strict'],{encoding:'utf8',timeout:10000});
-      assert.equal(r.status,1);assert(!fs.existsSync(path.join(dir,'cli.mp4')));assert(!r.stdout.includes('edge-tts'));
+      assert.equal(r.status,1);assert(!fs.existsSync(path.join(dir,'cli.mp4')));assert.doesNotMatch(r.stdout,/Vidéo prête|Livraison QC PASS/);
     });
     await test('refuse sortie existante (pas de vieux succès)', async () => { const out=path.join(dir,'old.mp4');fs.writeFileSync(out,'stale'); await assert.rejects(()=>local.produce({}, {output:out}),/déjà existante/); });
 
@@ -104,9 +104,11 @@ async function main() {
       const script=local.loadScript(file);assert(script.scenes.length);assert(!script.scenes.some(s=>/Vue aérienne/.test(s.narration)));
     });
 
-    // Vrai FFmpeg, pas un mock : corruption et noir mesurés dans le master.
-    let available=true; try { await run(FFMPEG,['-version']); } catch(_) { available=false; }
-    await test('FFmpeg disponible pour intégration réelle', () => assert(available,'Installer FFmpeg pour cette suite'));
+    // L’intégration QC réelle exige FFmpeg et Tesseract (OCR); les suites
+    // unitaires restent exécutées lorsque l’une de ces dépendances manque.
+    let available=true; try { await run(FFMPEG,['-version']); await run('tesseract',['--version']); } catch(_) { available=false; }
+    if (available) await test('FFmpeg et Tesseract disponibles pour intégration QC réelle', () => assert(available));
+    else console.log('  ↷ SKIP intégration QC média : FFmpeg/Tesseract absent (tests unitaires conservés)');
     if (available) {
       const video=path.join(dir,'black.mp4');
       await test('fixture vidéo noire réelle synthétisée', async () => { await run(FFMPEG,['-v','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=30:d=2','-f','lavfi','-i','sine=frequency=440:duration=2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest',video]);assert(fs.statSync(video).size>0); });

@@ -85,7 +85,7 @@ frames = int(math.ceil(total * FPS))
 
 shot = {'id': 'af-aes-v4', 'title': 'AES : le Sahel ne demande plus la permission',
         'template': 'cinematic', 'fps': FPS, 'durationInFrames': frames,
-        'brand': {'logo': 'brand/logo.png', 'mark': 'brand/logo-mark.png', 'showLogo': True, 'watermark': True},
+        'brand': {'logo': 'brand/logo.png', 'mark': 'brand/logo-mark.png', 'showLogo': False, 'watermark': False},
         'sources': [{'label': 'Presse', 'value': "L'Observateur Â· Benin Web TV Â· Mali Actu, 14-20/11/2026"},
                     {'label': 'Officiel', 'value': 'RÃ©union ministÃ©rielle AES, Ouagadougou, 13/11/2026'}],
         'beats': BEATS}
