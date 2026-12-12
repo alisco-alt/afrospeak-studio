@@ -51,9 +51,10 @@ const response = (data, status = 200) => new Response(JSON.stringify(data), { st
       global.fetch = async (url, options = {}) => {
         seen.push({ url: String(url), options });
         if (String(url).includes('/models?')) return response({ data: [
-          { id: 'vendor/text-only:free', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } },
-          { id: 'vendor/qwen2.5-vl-7b-instruct', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: '0.01', completion: '0.01' } },
-          { id: 'qwen/qwen2.5-vl-7b-instruct:free', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: '0', completion: '0' } },
+          { id: 'vendor/text-only:free', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: null, completion: null, image: null, request: null, input_cache_read: null, input_cache_write: null } },
+          { id: 'vendor/qwen2.5-vl-7b-instruct', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: '0.01', completion: '0.01', image: null, request: null } },
+          { id: 'vendor/qwen2.5-vl-7b-missing-pricing', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: null, completion: null } },
+          { id: 'qwen/qwen2.5-vl-7b-instruct:free', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: null, completion: null, image: null, request: null, input_cache_read: null, input_cache_write: null } },
         ] });
         const sent = JSON.parse(options.body);
         assert(sent.input[0].content.some(part => part.type === 'input_image'));
@@ -70,9 +71,13 @@ const response = (data, status = 200) => new Response(JSON.stringify(data), { st
     await test('Groq utilise seulement un modèle multimodal allowlisté et présent dans le catalogue actif', async () => {
       process.env.VISION_ALLOW_CLOUD = '1'; process.env.GROQ_API_KEY = 'groq-test';
       process.env.GROQ_BASE_URL = 'https://groq.test/openai/v1';
-      let completionBody;
+      process.env.VISION_CLOUD_MAX_SPEND_USD = '0.01';
+      process.env.VISION_CLOUD_MAX_COST_PER_CALL_USD = '0.01';
+      process.env.VISION_CLOUD_SPEND_FILE = path.join(tmp, 'vision-spend.json');
+      let completionBody, completionCalls = 0;
       global.fetch = async (url, options = {}) => {
         if (String(url).endsWith('/models')) return response({ data: [{ id: 'qwen/qwen3.8-27b' }, { id: 'text/model' }] });
+        completionCalls++;
         completionBody = JSON.parse(options.body);
         return response({ choices: [{ message: { content: 'MATCH' } }] });
       };
@@ -81,6 +86,10 @@ const response = (data, status = 200) => new Response(JSON.stringify(data), { st
       assert.equal(result.provider, 'groq');
       assert.equal(result.model, 'qwen/qwen3.8-27b');
       assert.equal(completionBody.messages[0].content[1].type, 'image_url');
+      const budget = JSON.parse(fs.readFileSync(process.env.VISION_CLOUD_SPEND_FILE, 'utf8'));
+      assert.equal(budget.reservedUsd, 0.01);
+      await assert.rejects(vision.verifyFrame({ narration: 'Deuxième image.', framePath: image, provider: 'groq' }), /Plafond vision cloud journalier atteint/);
+      assert.equal(completionCalls, 1);
       await assert.rejects(vision.selectVision({ provider: 'auto', model: 'groq:text/model' }), /compatibilité vision vérifiée/);
     });
 

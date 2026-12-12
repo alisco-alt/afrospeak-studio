@@ -42,6 +42,19 @@ async function test(name, fn) {
       assert.equal(classify({ mediaCategory: 'illustration générée' }), 'generated_illustration');
     });
 
+    await test('direction cacao sépare production, récolte, export, port et cours mondiaux', () => {
+      const cases = [
+        ['Les producteurs de cacao en Côte d’Ivoire travaillent dans les plantations.', 'cocoa_farming'],
+        ['La récolte des cabosses de cacao commence en octobre.', 'cocoa_harvest'],
+        ['Les exportations de cacao ivoirien progressent.', 'cocoa_export'],
+        ['Le port d’Abidjan accueille les navires et conteneurs.', 'commercial_port_operations'],
+        ['Les cours mondiaux du cacao évoluent cette semaine.', 'global_commodity_prices'],
+      ];
+      for (const [text, expected] of cases) assert.equal(verified.visualSearchPlan(text).sequenceType, expected, text);
+      const farming = verified.visualSearchPlan(cases[0][0]);
+      assert(!farming.searchQueries.some(query => /port|navire|conteneur/i.test(query)));
+    });
+
     await test('la recherche par défaut n’inclut aucun fournisseur payant', () => {
       assert.equal(require('../lib/media').defaultProviders().includes('shutterstock'), false);
     });
@@ -108,6 +121,9 @@ async function test(name, fn) {
         verifier: async ({ frameIndex }) => { checks.push(frameIndex); return 'MATCH'; } });
       assert.equal(good.ok, true);
       assert.equal(good.framesExamined.length, 4);
+      assert(good.framesExamined.every(frame => frame.seconds >= good.asset.sourceIn && frame.seconds <= good.asset.sourceOut),
+        'chaque preuve doit rester dans la plage source montée');
+      assert.equal(good.asset.sourceOut - good.asset.sourceIn, 8);
       assert.equal(good.asset.mediaCategory, 'documentary_video');
       assert.equal(good.confidence, 1);
       const uncertain = await verified.verifyAsset({ narration, asset: videoAsset, seconds: 8, extract,
@@ -119,6 +135,31 @@ async function test(name, fn) {
       assert.equal(uncertain.needsHumanReview, true);
       assert.equal(uncertain.framesExamined.length, 4);
       assert.equal(new Set(points).size >= 4, true);
+    });
+
+    await test('même une plage vidéo courte est contrôlée sur plusieurs frames dans ses bornes', async () => {
+      const short = { ...asset, fixtureOnly: false, kind: 'video',
+        info: { hasVideo: true, isImage: false, duration: 2, width: 640, height: 360 } };
+      const sampled = [];
+      const result = await verified.verifyAsset({ narration: 'Une courte séquence de récolte.', asset: short, seconds: 2,
+        extract: async (file, at) => { sampled.push(at); return { file, seconds: at, info: short.info }; },
+        verifier: async () => 'MATCH' });
+      assert.equal(result.ok, true);
+      assert(result.framesExamined.length >= 3);
+      assert(result.framesExamined.every(frame => frame.seconds >= result.asset.sourceIn && frame.seconds <= result.asset.sourceOut));
+    });
+
+    await test('preuve visuelle lie le média, le plan et la plage source exacte', async () => {
+      const productionAsset = { ...asset, fixtureOnly: false };
+      const direction = verified.visualSearchPlan(narration, 'cacao');
+      const result = await verified.verifyAsset({ narration, asset: productionAsset, visualPlan: direction,
+        seconds: 4, extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: true, duration: 0 } }),
+        verifier: async () => 'MATCH' });
+      assert.equal(result.ok, true);
+      assert.equal(result.asset.visualVerification.visualPlanSha256.length, 64);
+      assert.equal(verified.proofIsCurrent(result.asset.visualVerification, narration, image, 'auto', 'auto', direction, 0, 0), true);
+      assert.equal(verified.proofIsCurrent(result.asset.visualVerification, narration, image, 'auto', 'auto', { ...direction, action: 'autre contexte' }, 0, 0), false);
+      assert.equal(verified.proofIsCurrent(result.asset.visualVerification, narration, image, 'auto', 'auto', direction, 1, 0), false);
     });
 
     await test('carte explicative sourcée est typée sans emprunter les métadonnées d’une vidéo', async () => {

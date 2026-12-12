@@ -154,6 +154,62 @@ app.use(express.static(path.join(__dirname, 'public')));
 // Artifacts may contain private projects and are not public static files.
 app.use('/output', auth.required);
 app.use('/cache', auth.required);
+
+// Authentication alone is not project authorization: every local artifact
+// must be linked to a project owned by the requesting account.
+async function userOwnsArtifact(userId, file) {
+  const target = path.resolve(file);
+  const projects = await db.listVideos(userId, { limit: 1000, offset: 0 });
+  const ids = new Set((projects || []).filter(row => row.user_id === userId).map(row => String(row.id)));
+  const relativeWork = path.relative(path.resolve(DIRS.work), target);
+  if (relativeWork && !relativeWork.startsWith('..') && !path.isAbsolute(relativeWork)) {
+    const projectId = relativeWork.split(path.sep)[0];
+    if (ids.has(projectId)) return true;
+  }
+  if (target === path.resolve(DIRS.output) || target.startsWith(path.resolve(DIRS.output) + path.sep)) {
+    const name = path.basename(target);
+    return (projects || []).some(row => row.user_id === userId
+      && ['video_url', 'thumb_url', 'srt_url', 'meta_url'].some(key => {
+        const value = row[key];
+        if (!value) return false;
+        try { return path.basename(new URL(value, 'http://local.invalid').pathname) === name; }
+        catch (_) { return false; }
+      }));
+  }
+  if (target === path.resolve(DIRS.cache) || target.startsWith(path.resolve(DIRS.cache) + path.sep)) {
+    const wanted = target;
+    const containsPath = (value, seen = new Set()) => {
+      if (!value || typeof value !== 'object') return false;
+      if (seen.has(value)) return false;
+      seen.add(value);
+      for (const child of Object.values(value)) {
+        if (typeof child === 'string' && path.isAbsolute(child) && path.resolve(child) === wanted) return true;
+        if (child && typeof child === 'object' && containsPath(child, seen)) return true;
+      }
+      return false;
+    };
+    for (const row of projects || []) {
+      if (row.user_id !== userId) continue;
+      const project = pipeline.loadProject(row.id);
+      if (project && containsPath(project)) return true;
+    }
+  }
+  return false;
+}
+app.use('/output', async (req, res, next) => {
+  try {
+    const file = path.resolve(DIRS.output, req.path.split('/').filter(Boolean).join(path.sep));
+    if (await userOwnsArtifact(req.user.id, file)) return next();
+    res.status(404).end();
+  } catch (_) { res.status(404).end(); }
+});
+app.use('/cache', async (req, res, next) => {
+  try {
+    const file = path.resolve(DIRS.cache, req.path.split('/').filter(Boolean).join(path.sep));
+    if (await userOwnsArtifact(req.user.id, file)) return next();
+    res.status(404).end();
+  } catch (_) { res.status(404).end(); }
+});
 /* Téléchargement explicite : ?download=1 force l'enregistrement du fichier
    sous son vrai nom, plutôt que son ouverture dans un onglet. */
 app.get('/output/:name', (req, res, next) => {
@@ -303,14 +359,16 @@ const MEDIA_EXT = new Set([
   '.mp3', '.m4a', '.aac', '.wav', '.ogg', '.opus', '.flac',
   '.ass', '.srt', '.vtt',
 ]);
-app.get('/api/media/file', (req, res) => {
+app.get('/api/media/file', async (req, res) => {
   const brut = String(req.query.p || '');
   if (!brut) return res.status(400).end();
   const f = path.resolve(brut);
   const autorise = MEDIA_RACINES.some(d => f === d || f.startsWith(d + path.sep));
+  if (autorise && !(await userOwnsArtifact(req.user.id, f))) return res.status(404).end();
   if (!autorise && process.env.MEDIA_OPEN_ROOT === '1') {
     log.warn('MEDIA_OPEN_ROOT=1 : lecture hors dossiers de médias — ' + f);
-    if (f.startsWith(path.resolve(DIRS.root)) && fs.existsSync(f)) return res.sendFile(f, () => {});
+    if (f.startsWith(path.resolve(DIRS.root)) && fs.existsSync(f)
+        && await userOwnsArtifact(req.user.id, f)) return res.sendFile(f, () => {});
   }
   if (!autorise) return res.status(403).end();
   if (!MEDIA_EXT.has(path.extname(f).toLowerCase())) return res.status(415).end();
@@ -545,6 +603,33 @@ app.post('/api/projects/:id/storyboard/:shotIdx/replace', wrap(async (req, res) 
   }
 }));
 
+/** Vérification ciblée d’un plan remplacé; l’état reste en revue. */
+app.post('/api/projects/:id/storyboard/:shotIdx/verify', wrap(async (req, res) => {
+  const p = pipeline.loadProject(req.params.id);
+  if (!p) return fail(res, new Error('projet introuvable'), 404);
+  if (p.status !== 'awaiting_review') return fail(res, Object.assign(new Error('projet pas en attente de revue'), { status: 409 }), 409);
+  const index = Number(req.params.shotIdx);
+  const shot = (p.storyboard || [])[index];
+  if (!shot) return fail(res, new Error('plan introuvable'), 404);
+  const strictMedia = require('./lib/verifiedMedia');
+  const audit = await strictMedia.verifyStoryboard([shot], {
+    topic: p.brief.topic || '', model: p.brief.visionModel || 'auto', provider: p.brief.visionProvider || 'auto',
+    acquireMissing: false, evidenceDir: path.join(p.workDir, 'vision-frames'),
+  });
+  const plan = index + 1;
+  const prior = p.mediaVerification || {};
+  const failures = (prior.failures || []).filter(row => Number(row.plan) !== plan).concat(audit.failures || []);
+  const plans = (prior.plans || []).filter(row => Number(row.plan) !== plan).concat(audit.plans || []);
+  p.mediaVerification = { ...prior, checkedAt: new Date().toISOString(), lastTargetedPlan: plan,
+    checked: Math.max(Number(prior.checked) || 0, p.storyboard.length),
+    accepted: plans.length, ok: failures.length === 0, failures, plans,
+    reportPath: prior.reportPath || path.join(p.workDir, 'media-verification.json') };
+  fs.writeFileSync(p.mediaVerification.reportPath, JSON.stringify(p.mediaVerification, null, 2));
+  pipeline.saveProject(p);
+  ok(res, { plan, matched: audit.ok, failures: audit.failures, framesExamined: audit.plans?.[0]?.framesExamined
+    || audit.failures?.[0]?.framesExamined || [] });
+}));
+
 /** Rouvre une vidéo terminée pour rééditer ses visuels (script + voix conservés). */
 app.post('/api/projects/:id/reopen', wrap(async (req, res) => {
   const r = pipeline.reopenForReedit(req.params.id);
@@ -568,6 +653,14 @@ app.post('/api/projects/:id/approve', wrap(async (req, res) => {
      * alors que tout va bien. */
     return ok(res, { project: p0, resumed: false, deja: true });
   }
+  const strictMedia = require('./lib/verifiedMedia');
+  const verified = Array.isArray(p0.storyboard) && p0.storyboard.length > 0
+    && p0.storyboard.every(shot => shot && shot.asset && shot.asset.file
+      && strictMedia.proofIsCurrent(shot.visualVerification || shot.asset.visualVerification,
+        shot.narration, shot.asset.file, p0.brief.visionModel || 'auto', p0.brief.visionProvider || 'auto',
+        strictMedia.visualSearchPlan(shot.narration, p0.brief.topic || ''),
+        Number(shot.asset.sourceIn) || 0, Number(shot.asset.sourceOut) || 0));
+  if (!verified) return fail(res, Object.assign(new Error('Vérification MATCH manquante ou périmée : remplacez puis revérifiez les plans signalés avant approbation.'), { status: 409 }), 409);
 
   /* ── PASSER PAR LA FILE, COMME LA PRODUCTION INITIALE ────────────────
    * Appeler `pipeline.resumeFromReview()` directement contournait
@@ -632,9 +725,12 @@ app.post('/api/autopilot/run-now', auth.adminOnly, wrap(async (req, res) => {
 
 /* ---------------------------- Bibliothèque ---------------------------- */
 
-app.get('/api/library', (req, res) => {
+app.get('/api/library', async (req, res) => {
   const files = fs.existsSync(DIRS.output) ? fs.readdirSync(DIRS.output) : [];
-  const vids = files.filter(f => f.endsWith('.mp4')).map(f => {
+  const ownedRows = await db.listVideos(req.user.id, { limit: 1000, offset: 0 });
+  const ownedFiles = new Set((ownedRows || []).filter(row => row.user_id === req.user.id)
+    .map(row => { try { return path.basename(new URL(row.video_url, 'http://local.invalid').pathname); } catch (_) { return ''; } }));
+  const vids = files.filter(f => f.endsWith('.mp4') && ownedFiles.has(f)).map(f => {
     const st = fs.statSync(path.join(DIRS.output, f));
     const base = f.replace(/\.mp4$/, '');
     return {

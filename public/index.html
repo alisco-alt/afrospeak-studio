@@ -1858,13 +1858,19 @@ window.reviewStoryboard = function(id){
     var verificationNotice = reviewNeeded.length
       ? '<div style="padding:10px 12px;margin:0 0 12px;border:1px solid #d7a84b;border-radius:8px;color:#f2ce83;font-size:12px">'+
         '<b>Validation humaine nécessaire — '+reviewNeeded.length+' plan(s)</b><br>'+reviewNeeded.slice(0,4).map(function(f){
-          return 'Plan '+esc(String(f.plan))+': '+esc(String(f.status||f.verdict||'à revoir'))+' · '+esc(String(f.reason||''));
-        }).join('<br>')+
-        '<br>Le bouton Approuver ne contourne pas la vérification : remplacez les plans signalés ou la preuve sera contrôlée à nouveau.'+
+          var frames = (f.framesExamined||[]).filter(function(x){ return x.imageFile; }).map(function(x){
+            var src = '/api/media/file?p='+encodeURIComponent(x.imageFile);
+            return '<img src="'+esc(apiUrl(src))+'" title="Frame '+esc(String(x.index||''))+' · '+esc(String(x.seconds||0))+' s · '+esc(String(x.verdict||''))+'" style="width:96px;height:58px;object-fit:cover;border-radius:5px;margin:5px 5px 0 0">';
+          }).join('');
+          return '<div style="margin-top:6px"><b>Plan '+esc(String(f.plan))+'</b>: '+esc(String(f.status||f.verdict||'à revoir'))+' · '+esc(String(f.reason||''))+(frames?'<div>'+frames+'</div>':'');
+        }).join('')+
+        '<br>Remplacez le plan ou relancez sa vérification; l’approbation ne contourne jamais le contrôle.'+
         '</div>' : '';
 
     var cases = shots.map(function(s){
       var a = s.asset || {};
+      var failure = auditFailures.filter(function(f){ return Number(f.plan) === Number(s.index)+1; })[0];
+      var direction = s.visualSearchPlan || {};
       var url = a.file ? '/api/media/file?p='+encodeURIComponent(a.file) : null;
       var src = a.genereParIA ? '<span class="tag o">IA</span>'
               : a.provider ? '<span class="tag n">'+esc(String(a.provider).slice(0,18))+'</span>'
@@ -1877,8 +1883,12 @@ window.reviewStoryboard = function(id){
           '<div style="font-size:11px;color:var(--txt-2);margin-bottom:4px">Plan '+(s.index+1)+' '+src+'</div>'+
           '<div style="font-size:11.5px;line-height:1.4;max-height:48px;overflow:hidden">'+
             esc(String(s.narration||'').slice(0,90))+'</div>'+
+          (direction.sequenceType ? '<div style="font-size:10px;color:var(--gold);margin-top:5px">'+esc(String(direction.sequenceType))+': '+esc(String(direction.action||''))+'</div>' : '')+
+          (failure ? '<div style="font-size:10px;color:#f2ce83;margin-top:4px">'+esc(String(failure.reason||failure.verdict||'À vérifier'))+'</div>' : '')+
           '<button class="btn xs" style="margin-top:8px;width:100%" '+
             'onclick="replaceShot(\''+id+'\','+s.index+')">🔁 Remplacer</button>'+
+          (a.file ? '<button class="btn xs ghost" style="margin-top:5px;width:100%" data-id="'+esc(id)+'" data-idx="'+s.index+'" onclick="reverifyShot(this.dataset.id, Number(this.dataset.idx))">🔎 Revérifier ce plan</button>' : '')+
+
         '</div></div>';
     }).join('');
 
@@ -1894,6 +1904,16 @@ window.reviewStoryboard = function(id){
         '<button class="btn ghost" onclick="closeModal()">Fermer</button>'+
       '</div>');
   });
+};
+
+window.reverifyShot = function(id, idx){
+  toast('Vérification visuelle de ce plan…');
+  apiRequire('/api/projects/'+id+'/storyboard/'+idx+'/verify', {
+    method:'POST', headers:{'content-type':'application/json'}, body:'{}'
+  }).then(function(result){
+    toast(result && result.matched ? 'MATCH confirmé pour ce plan.' : 'Plan toujours à revoir — consultez les frames et le motif.', result && result.matched ? 'ok' : 'err');
+    reviewStoryboard(id);
+  }).catch(function(error){ toast('Vérification refusée : '+(error.message||error), 'err'); });
 };
 
 /* Remplacement d'un visuel : recherche intégrée + collage d'URL. */
