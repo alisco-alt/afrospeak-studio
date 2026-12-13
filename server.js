@@ -33,13 +33,15 @@ config.appliquerProduction();
  *
  * Mesuré avec un résolveur simulé à 1 s : 3 requêtes coûtaient 2289 ms,
  * elles coûtent 49 ms une fois le cache installé et préchauffé. */
-require('./lib/reseau').installerCacheGlobal();
-(async () => {
-  const reseau = require('./lib/reseau');
-  const dire = m => console.log('[reseau] ' + m);
-  await reseau.verifierResolveur(dire).catch(() => {});
-  await reseau.prechauffer(dire).catch(() => {});
-})();
+if (require.main === module) {
+  require('./lib/reseau').installerCacheGlobal();
+  (async () => {
+    const reseau = require('./lib/reseau');
+    const dire = m => console.log('[reseau] ' + m);
+    await reseau.verifierResolveur(dire).catch(() => {});
+    await reseau.prechauffer(dire).catch(() => {});
+  })();
+}
 const presets = require('./lib/presets');
 const sources = require('./lib/sources');
 const scriptwriter = require('./lib/scriptwriter');
@@ -916,7 +918,11 @@ async function bootstrap() {
   demarrer();
 }
 
-bootstrap().catch(e => {
-  console.error('Démarrage impossible :', e);
-  process.exit(1);
-});
+if (require.main === module) {
+  bootstrap().catch(e => {
+    console.error('Démarrage impossible :', e);
+    process.exit(1);
+  });
+}
+
+module.exports = { app, userOwnsArtifact };

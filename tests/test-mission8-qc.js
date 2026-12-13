@@ -104,12 +104,15 @@ async function main() {
       const script=local.loadScript(file);assert(script.scenes.length);assert(!script.scenes.some(s=>/Vue aérienne/.test(s.narration)));
     });
 
-    // L’intégration QC réelle exige FFmpeg et Tesseract (OCR); les suites
-    // unitaires restent exécutées lorsque l’une de ces dépendances manque.
-    let available=true; try { await run(FFMPEG,['-version']); await run('tesseract',['--version']); } catch(_) { available=false; }
-    if (available) await test('FFmpeg et Tesseract disponibles pour intégration QC réelle', () => assert(available));
-    else console.log('  ↷ SKIP intégration QC média : FFmpeg/Tesseract absent (tests unitaires conservés)');
-    if (available) {
+    // Vérifier séparément les deux exécutables. Un succès FFmpeg ne doit pas
+    // masquer l'absence de Tesseract, ni le SKIP prétendre que les deux manquent.
+    let ffmpegAvailable = true, tesseractAvailable = true;
+    try { await run(FFMPEG, ['-version']); } catch (_) { ffmpegAvailable = false; }
+    try { await run('tesseract', ['--version']); } catch (_) { tesseractAvailable = false; }
+    const integrationAvailable = ffmpegAvailable && tesseractAvailable;
+    if (integrationAvailable) await test('FFmpeg et Tesseract disponibles pour intégration QC réelle', () => assert(integrationAvailable));
+    else console.log(`  ↷ SKIP intégration QC média : FFmpeg ${ffmpegAvailable ? 'disponible' : 'absent'}; Tesseract ${tesseractAvailable ? 'disponible' : 'absent'} (QC OCR non exécuté)`);
+    if (integrationAvailable) {
       const video=path.join(dir,'black.mp4');
       await test('fixture vidéo noire réelle synthétisée', async () => { await run(FFMPEG,['-v','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=30:d=2','-f','lavfi','-i','sine=frequency=440:duration=2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest',video]);assert(fs.statSync(video).size>0); });
       await test('gate détecte noir et absence de sous-titres dans fichier réel', async () => {
