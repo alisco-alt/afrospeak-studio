@@ -10,6 +10,13 @@ async function test(name, fn) {
   catch (error) { ko++; console.error(`  ✗ ${name}: ${error.stack || error}`); }
 }
 const response = (data, status = 200) => new Response(JSON.stringify(data), { status, headers: { 'content-type': 'application/json' } });
+function distinctFrames(dir, prefix, count = 4) {
+  return Array.from({ length: count }, (_, index) => {
+    const framePath = path.join(dir, `${prefix}-${index + 1}.jpg`);
+    fs.writeFileSync(framePath, Buffer.from([0xff, 0xd8, index + 1, 0xff, 0xd9]));
+    return { index: index + 1, framePath };
+  });
+}
 
 (async () => {
   const originalFetch = global.fetch;
@@ -44,28 +51,168 @@ const response = (data, status = 200) => new Response(JSON.stringify(data), { st
       assert.match(bodySeen.messages[0].content, /PARTIAL/);
     });
 
-    await test('OpenRouter écarte modèles texte-seul et payants avant sélection', async () => {
-      process.env.VISION_ALLOW_CLOUD = '1'; process.env.OPENROUTER_API_KEY = 'test-key';
-      process.env.OPENROUTER_BASE_URL = 'https://openrouter.test/api/v1';
-      const seen = [];
+    await test('vérification groupée: quatre verdicts JSON distincts et résultats équivalents aux appels individuels', async () => {
+      process.env.OLLAMA_HOST = 'http://ollama.test';
+      const frames = [1, 2, 3, 4].map(i => {
+        const file = path.join(tmp, `frame-${i}.jpg`); fs.writeFileSync(file, Buffer.from([0xff, 0xd8, i, 0xff, 0xd9]));
+        return { index: i, framePath: file };
+      });
+      let batchCalls = 0, individualCalls = 0;
+      const expected = ['MATCH', 'PARTIAL', 'NO_MATCH', 'UNCERTAIN'];
       global.fetch = async (url, options = {}) => {
-        seen.push({ url: String(url), options });
-        if (String(url).includes('/models?')) return response({ data: [
-          { id: 'vendor/text-only:free', architecture: { input_modalities: ['text'], output_modalities: ['text'] }, pricing: { prompt: null, completion: null, image: null, request: null, input_cache_read: null, input_cache_write: null } },
-          { id: 'vendor/qwen2.5-vl-7b-instruct', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: '0.01', completion: '0.01', image: null, request: null } },
-          { id: 'vendor/qwen2.5-vl-7b-missing-pricing', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: null, completion: null } },
-          { id: 'qwen/qwen2.5-vl-7b-instruct:free', architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing: { prompt: null, completion: null, image: null, request: null, input_cache_read: null, input_cache_write: null } },
-        ] });
-        const sent = JSON.parse(options.body);
-        assert(sent.input[0].content.some(part => part.type === 'input_image'));
-        return response({ output_text: 'PARTIAL' });
+        if (String(url).endsWith('/api/tags')) return response({ models: [{ name: 'qwen2.5vl:7b' }] });
+        if (String(url).endsWith('/api/show')) return response({ capabilities: ['vision'] });
+        const body = JSON.parse(options.body);
+        if (body.messages[0].images.length === 4) {
+          batchCalls++; assert.equal(body.format, 'json');
+          return response({ message: { content: JSON.stringify({ results: expected.map((verdict, i) => ({
+            index: i + 1, verdict, reason: `visible ${i + 1}`, confidence: 0.9,
+          })) }) } });
+        }
+        individualCalls++;
+        return response({ message: { content: expected[individualCalls - 1] } });
       };
       vision._resetCatalogCache();
-      const result = await vision.verifyFrame({ narration: 'Port d’Abidjan.', framePath: image, provider: 'openrouter' });
-      assert.equal(result.model, 'qwen/qwen2.5-vl-7b-instruct:free');
-      assert.equal(result.content, 'PARTIAL');
-      assert.match(seen[0].url, /input_modalities=image/);
-      assert(seen[0].options.headers.authorization === 'Bearer test-key');
+      const batched = await vision.verifyFrames({ narration: 'La filière cacao.', frames, provider: 'ollama' });
+      const individual = [];
+      for (const frame of frames) individual.push(await vision.verifyFrame({ narration: 'La filière cacao.', framePath: frame.framePath, provider: 'ollama' }));
+      assert.equal(batched.batched, true);
+      assert.deepEqual(batched.results.map(row => row.verdict), individual.map(row => row.content));
+      assert.deepEqual(batched.results.map(row => row.index), [1, 2, 3, 4]);
+      assert.equal(batchCalls, 1);
+      assert.equal(individualCalls, 4);
+    });
+
+    await test('une réponse groupée incomplète est rejetée, sans verdict global imputé aux frames', async () => {
+      const frames = distinctFrames(tmp, 'incomplete');
+      const previous = global.fetch;
+      global.fetch = async (url, options = {}) => {
+        if (String(url).endsWith('/api/tags')) return response({ models: [{ name: 'qwen2.5vl:7b' }] });
+        if (String(url).endsWith('/api/show')) return response({ capabilities: ['vision'] });
+        return response({ message: { content: JSON.stringify({ verdict: 'MATCH', reason: 'global' }) } });
+      };
+      vision._resetCatalogCache();
+      await assert.rejects(vision.verifyFrames({ narration: 'test', frames, provider: 'ollama' }), /incomplète/);
+      global.fetch = previous;
+    });
+
+    await test('fournisseur refusant plusieurs images utilise les quatre appels de secours individuels', async () => {
+      process.env.OLLAMA_HOST = 'http://ollama.test';
+      let calls = 0;
+      global.fetch = async (url, options = {}) => {
+        if (String(url).endsWith('/api/tags')) return response({ models: [{ name: 'qwen2.5vl:7b' }] });
+        if (String(url).endsWith('/api/show')) return response({ capabilities: ['vision'] });
+        const body = JSON.parse(options.body); calls++;
+        if (body.messages[0].images.length === 4) return response({ error: 'multiple images are not supported' }, 400);
+        return response({ message: { content: 'MATCH' } });
+      };
+      vision._resetCatalogCache();
+      const result = await vision.verifyFrames({ narration: 'test', frames: distinctFrames(tmp, 'fallback'), provider: 'ollama' });
+      assert.equal(result.batched, false);
+      assert.equal(result.results.length, 4);
+      assert(result.results.every(row => row.verdict === 'MATCH'));
+      assert.equal(calls, 5);
+    });
+
+    await test('OpenRouter découvre dynamiquement les modèles multimodaux gratuits au tarif catalogue réel', async () => {
+      process.env.VISION_ALLOW_CLOUD = '1'; process.env.OPENROUTER_API_KEY = 'test-key';
+      process.env.OPENROUTER_BASE_URL = 'https://openrouter.test/api/v1';
+      const priced = (patch = {}) => ({ prompt: '0', completion: '0', image: '0', request: '0', ...patch });
+      const meta = (id, pricing, patch = {}) => ({ id, architecture: {
+        input_modalities: ['text', 'image'], output_modalities: ['text'] }, pricing, ...patch });
+      const catalog = [
+        meta('vendor/not-image:free', priced(), { architecture: { input_modalities: ['text'], output_modalities: ['text'] } }),
+        meta('new-vendor/new-multimodal-model:free', priced()),
+        meta('vendor/paid-token', priced({ prompt: '0.00001' })),
+        meta('vendor/paid-image', priced({ image: '0.0001' })),
+        meta('vendor/paid-request', priced({ request: '0.0001' })),
+        meta('vendor/paid-cache', priced({ input_cache_read: '0.0001' })),
+        meta('vendor/null-price-unknown', priced({ completion: null })),
+        meta('vendor/missing-request', { prompt: '0', completion: '0', image: '0' }),
+        meta('vendor/conditional-price', { ...priced(), overrides: [{ prompt: '0', completion: '0', request: '0', image: '0.0002' }] }),
+        meta('vendor/nested-override-cost', { ...priced(), overrides: [{ pricing: priced(), image_cost_per_request: '0.02' }] }),
+      ];
+      let seenUrl = '';
+      global.fetch = async url => {
+        const currentUrl = String(url);
+        if (currentUrl.includes('/models?')) { seenUrl = currentUrl; return response({ data: catalog }); }
+        if (currentUrl.includes('/endpoints')) return response({ data: { endpoints: [{ name: 'free-provider',
+          pricing: { prompt: '0', completion: '0', image: '0', request: '0' } }] } });
+        return response({ output_text: 'MATCH' });
+      };
+      vision._resetCatalogCache();
+      const result = await vision.selectVision({ provider: 'openrouter', model: 'auto' });
+      assert.equal(result.model, 'new-vendor/new-multimodal-model:free');
+      assert.match(seenUrl, /input_modalities=image/);
+      assert.match(seenUrl, /output_modalities=text/);
+      assert.equal(vision.zeroCost(catalog[1]), true);
+      for (const row of catalog.slice(2)) assert.equal(vision.zeroCost(row), false, row.id);
+      assert.equal(vision.zeroCost(meta('vendor/numeric-zero', { prompt: 0, completion: 0, image: 0, request: 0 })), true);
+      assert.equal(vision.zeroCost(meta('vendor/unknown-image-price', { prompt: '0', completion: '0', request: '0' })), false);
+      assert.equal(vision.zeroCost(meta('vendor/empty-endpoints', priced(), { endpoints: [] })), false);
+    });
+
+    await test('OpenRouter refuse si la liste réelle des endpoints est vide ou si un endpoint est payant', async () => {
+      process.env.VISION_ALLOW_CLOUD = '1'; process.env.OPENROUTER_API_KEY = 'test-key';
+      process.env.OPENROUTER_BASE_URL = 'https://openrouter.test/api/v1';
+      const catalog = [{ id: 'new/model:free', architecture: { input_modalities: ['image'], output_modalities: ['text'] },
+        pricing: { prompt: '0', completion: '0', image: '0', request: '0' } }];
+      let endpointRows = [];
+      global.fetch = async url => String(url).includes('/models?') ? response({ data: catalog })
+        : response({ data: { endpoints: endpointRows } });
+      vision._resetCatalogCache();
+      await assert.rejects(vision.selectVision({ provider: 'openrouter', model: 'auto' }), /endpoint effectivement disponible/);
+      endpointRows = [{ name: 'conditional', pricing: { prompt: '0', completion: '0', image: '0.01', request: '0' } }];
+      vision._resetCatalogCache();
+      await assert.rejects(vision.selectVision({ provider: 'openrouter', model: 'auto' }), /endpoint effectivement disponible/);
+    });
+
+    await test('OpenRouter envoie quatre images multimodales dans une requête JSON structurée', async () => {
+      process.env.VISION_ALLOW_CLOUD = '1'; process.env.OPENROUTER_API_KEY = 'test-key';
+      process.env.OPENROUTER_BASE_URL = 'https://openrouter.test/api/v1';
+      const frames = distinctFrames(tmp, 'openrouter-batch');
+      let requestCount = 0;
+      global.fetch = async (url, options = {}) => {
+        if (String(url).includes('/models?')) return response({ data: [{ id: 'new/vision-free:free',
+          architecture: { input_modalities: ['text', 'image'], output_modalities: ['text'] },
+          pricing: { prompt: '0', completion: '0', image: '0', request: '0' } }] });
+        if (String(url).includes('/endpoints')) return response({ data: { endpoints: [{ name: 'free-provider',
+          pricing: { prompt: '0', completion: '0', image: '0', request: '0' } }] } });
+        requestCount++;
+        const body = JSON.parse(options.body), parts = body.input[0].content;
+        assert.equal(parts.filter(part => part.type === 'input_image').length, 4);
+        assert.equal(body.text.format.type, 'json_schema');
+        return response({ output_text: JSON.stringify({ results: [1, 2, 3, 4].map(index => ({ index,
+          verdict: 'MATCH', reason: `image ${index}`, confidence: 0.95 })) }) });
+      };
+      vision._resetCatalogCache();
+      const result = await vision.verifyFrames({ narration: 'Cacao.', frames, provider: 'openrouter' });
+      assert.equal(result.provider, 'openrouter');
+      assert.equal(result.batched, true);
+      assert.equal(requestCount, 1);
+      assert.equal(result.results.length, 4);
+    });
+
+    await test('Groq garde le support multimodal groupé et réserve un seul appel budgété', async () => {
+      process.env.VISION_ALLOW_CLOUD = '1'; process.env.GROQ_API_KEY = 'groq-test';
+      process.env.GROQ_BASE_URL = 'https://groq.test/openai/v1';
+      process.env.VISION_CLOUD_MAX_SPEND_USD = '0.02';
+      process.env.VISION_CLOUD_MAX_COST_PER_CALL_USD = '0.01';
+      process.env.VISION_CLOUD_SPEND_FILE = path.join(tmp, 'groq-batch-spend.json');
+      global.fetch = async (url, options = {}) => {
+        if (String(url).endsWith('/models')) return response({ data: [{ id: 'qwen/qwen3.8-27b' }] });
+        const body = JSON.parse(options.body), content = body.messages[0].content;
+        assert.equal(content.filter(part => part.type === 'image_url').length, 4);
+        assert.equal(body.response_format.type, 'json_object');
+        return response({ choices: [{ message: { content: JSON.stringify({ results: [1, 2, 3, 4].map(index => ({
+          index, verdict: 'MATCH', reason: `image ${index}`, confidence: 0.8,
+        })) }) } }] });
+      };
+      vision._resetCatalogCache();
+      const result = await vision.verifyFrames({ narration: 'Cacao.', frames: distinctFrames(tmp, 'groq-batch'), provider: 'groq' });
+      assert.equal(result.provider, 'groq');
+      assert.equal(result.batched, true);
+      assert.equal(JSON.parse(fs.readFileSync(process.env.VISION_CLOUD_SPEND_FILE, 'utf8')).reservedUsd, 0.01);
     });
 
     await test('Groq utilise seulement un modèle multimodal allowlisté et présent dans le catalogue actif', async () => {

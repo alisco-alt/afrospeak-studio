@@ -55,6 +55,37 @@ async function test(name, fn) {
       assert(!farming.searchQueries.some(query => /port|navire|conteneur/i.test(query)));
     });
 
+    await test('direction visuelle raisonnée respecte le schéma et génère une requête par séquence', async () => {
+      let used = 0;
+      const plan = await verified.visualSearchPlanWithModel(
+        'La Côte d’Ivoire est un acteur important du marché mondial du cacao.', 'Cacao ivoirien', {
+          planner: async () => { used++; return { model: 'local-reasoner', data: {
+            subjectType: 'general_fact', primarySubject: 'Filière cacao ivoirienne', entities: ['Côte d’Ivoire'], locations: ['Côte d’Ivoire'],
+            sequences: [
+              { index: 1, visual: 'Plantations de cacao et cabosses sur les arbres', searchQuery: 'plantations cacao Côte d’Ivoire cabosses', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'montre la production agricole mentionnée' },
+              { index: 2, visual: 'Producteurs ouvrant des cabosses et récoltant les fèves', searchQuery: 'producteurs récolte cabosses cacao Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'illustre la récolte sans prétendre prouver un chiffre' },
+              { index: 3, visual: 'Transformation des fèves dans une usine', searchQuery: 'usine transformation fèves cacao Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'montre la transformation de la filière' },
+              { index: 4, visual: 'Chargement de sacs et conteneurs pour exportation', searchQuery: 'export cacao conteneurs port Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'illustre les échanges internationaux' },
+              { index: 5, visual: 'Graphique sourcé des cours mondiaux du cacao', searchQuery: 'cours mondiaux cacao données marché', evidenceType: 'illustrative_data', temporalContext: 'données datées', geography: '', reason: 'représente le marché mondial sans inventer de valeur' },
+            ],
+          } }; },
+        });
+      assert.equal(used, 1);
+      assert.equal(plan.planner, 'configured-reasoning-model');
+      assert.equal(plan.model, 'local-reasoner');
+      assert.equal(plan.sequences.length, 5);
+      assert.deepEqual(plan.searchQueries, plan.sequences.map(sequence => sequence.searchQuery));
+      assert.equal(plan.sequences[4].evidenceType, 'illustrative_data');
+    });
+
+    await test('direction visuelle invalide revient explicitement à l’heuristique', async () => {
+      const fallback = await verified.visualSearchPlanWithModel('Récolte de cacao en Côte d’Ivoire.', '', {
+        planner: async () => ({ data: { subjectType: 'unknown', sequences: [] } }),
+      });
+      assert.equal(fallback.planner, 'heuristic-fallback');
+      assert.match(fallback.fallbackReason, /Schéma direction visuelle invalide/);
+    });
+
     await test('la recherche par défaut n’inclut aucun fournisseur payant', () => {
       assert.equal(require('../lib/media').defaultProviders().includes('shutterstock'), false);
     });
@@ -137,6 +168,49 @@ async function test(name, fn) {
       assert.equal(new Set(points).size >= 4, true);
     });
 
+    await test('verifyAsset transmet exactement quatre images ensemble et associe leur verdict par index', async () => {
+      const videoAsset = { ...asset, fixtureOnly: false, kind: 'video',
+        info: { hasVideo: true, isImage: false, duration: 12, width: 1280, height: 720 } };
+      const calls = { batch: 0, single: 0 }, framePaths = [];
+      const extract = async (file, at, outputPath) => {
+        const target = outputPath || path.join(dir, `sample-${framePaths.length}.jpg`);
+        fs.writeFileSync(target, Buffer.from(`frame-${framePaths.length}-${at}`));
+        framePaths.push(target);
+        return { file: target, seconds: at, info: { hasVideo: true, isImage: false, duration: 12 } };
+      };
+      const verifier = async () => { calls.single++; return 'MATCH'; };
+      verifier.verifyFrames = async ({ frames }) => {
+        calls.batch++;
+        assert.equal(frames.length, 4);
+        assert.deepEqual(frames.map(frame => frame.index), [1, 2, 3, 4]);
+        assert.deepEqual(frames.map(frame => frame.framePath), framePaths);
+        return { batched: true, provider: 'test', model: 'batch', results: [
+          { index: 1, verdict: 'MATCH', reason: 'first' }, { index: 2, verdict: 'MATCH', reason: 'second' },
+          { index: 3, verdict: 'MATCH', reason: 'third' }, { index: 4, verdict: 'MATCH', reason: 'fourth' },
+        ] };
+      };
+      const result = await verified.verifyAsset({ narration, asset: videoAsset, seconds: 8, extract, verifier });
+      assert.equal(result.ok, true, JSON.stringify(result));
+      assert.deepEqual(result.framesExamined.map(frame => frame.reason), ['first', 'second', 'third', 'fourth']);
+      assert(result.framesExamined.every(frame => frame.batch === true));
+      assert.equal(calls.batch, 1);
+      assert.equal(calls.single, 0);
+    });
+
+    await test('verifyAsset refuse une réponse groupée mal indexée au lieu de la traiter comme MATCH global', async () => {
+      const videoAsset = { ...asset, fixtureOnly: false, kind: 'video' };
+      const verifier = async () => 'MATCH';
+      verifier.verifyFrames = async () => ({ results: [1, 2, 3, 3].map(index => ({ index, verdict: 'MATCH', reason: 'same' })) });
+      const result = await verified.verifyAsset({ narration, asset: videoAsset, seconds: 8,
+        extract: async (file, at, outputPath) => {
+          const target = outputPath || image; fs.writeFileSync(target, 'frame-' + at);
+          return { file: target, seconds: at, info: { hasVideo: true, isImage: false, duration: 12 } };
+        }, verifier });
+      assert.equal(result.ok, false);
+      assert.equal(result.verdict, 'ERROR');
+      assert.match(result.reason, /incomplète ou ambiguë/);
+    });
+
     await test('même une plage vidéo courte est contrôlée sur plusieurs frames dans ses bornes', async () => {
       const short = { ...asset, fixtureOnly: false, kind: 'video',
         info: { hasVideo: true, isImage: false, duration: 2, width: 640, height: 360 } };
@@ -145,8 +219,22 @@ async function test(name, fn) {
         extract: async (file, at) => { sampled.push(at); return { file, seconds: at, info: short.info }; },
         verifier: async () => 'MATCH' });
       assert.equal(result.ok, true);
-      assert(result.framesExamined.length >= 3);
+      assert.equal(result.framesExamined.length, 4);
       assert(result.framesExamined.every(frame => frame.seconds >= result.asset.sourceIn && frame.seconds <= result.asset.sourceOut));
+    });
+
+    await test('plage vérifiée est plafonnée à la durée réellement montée et pas au reste du fichier', async () => {
+      const clip = { ...asset, fixtureOnly: false, kind: 'video', sourceIn: 2, sourceOut: 15,
+        info: { hasVideo: true, isImage: false, duration: 20, width: 1280, height: 720 } };
+      const sampleTimes = [];
+      const result = await verified.verifyAsset({ narration, asset: clip, seconds: 4,
+        extract: async (file, at) => { sampleTimes.push(at); return { file: image, seconds: at, info: clip.info }; },
+        verifier: async () => 'MATCH' });
+      assert.equal(result.ok, true);
+      assert.equal(result.asset.sourceIn, 2);
+      assert.equal(result.asset.sourceOut, 6);
+      assert.equal(result.framesExamined.length, 4);
+      assert(sampleTimes.every(time => time >= 2 && time <= 6));
     });
 
     await test('preuve visuelle lie le média, le plan et la plage source exacte', async () => {
@@ -197,7 +285,7 @@ async function test(name, fn) {
       const inputs = [];
       const candidate = { ...asset, kind: 'video', fixtureOnly: false };
       const result = await verified.acquireForNarration({
-        narration, topic: 'Port d’Abidjan et exportations de cacao', seconds: 4, adapters: {
+        narration, topic: 'Port d’Abidjan et exportations de cacao', seconds: 4, useReasoning: false, adapters: {
           search: async text => { inputs.push(text); return [candidate]; },
           download: async value => ({ ...value }),
           extract: async file => ({ file, seconds: 0, info: { hasVideo: true, isImage: false, duration: 8 } }),
@@ -205,12 +293,26 @@ async function test(name, fn) {
         },
       });
       const plan = verified.visualSearchPlan(narration, 'Port d’Abidjan et exportations de cacao');
-      assert.deepEqual(inputs, plan.searchQueries.slice(0, 4));
+      assert.deepEqual(inputs, plan.searchQueries.slice(0, 5));
       assert(inputs.length > 1);
       assert.equal(result.asset, null);
       assert.equal(result.audit.length, 1);
       assert.equal(result.visualPlan.sequenceType, 'commercial_port_operations');
       assert.equal(result.audit[0].verdict, 'NO_MATCH');
+    });
+
+    await test('acquisition utilise directement les requêtes du plan raisonné', async () => {
+      const requested = [];
+      const directionPlanner = async () => ({ data: { subjectType: 'general_fact', primarySubject: 'cacao ivoirien',
+        sequences: [
+          { index: 1, visual: 'plantations de cacao avec cabosses visibles', searchQuery: 'plantations cacao cabosses Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'production décrite' },
+          { index: 2, visual: 'producteurs récoltant et ouvrant les cabosses', searchQuery: 'producteurs récolte cabosses cacao Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'action de récolte' },
+        ] } });
+      const result = await verified.acquireForNarration({ narration: 'La filière cacao ivoirienne progresse.',
+        directionPlanner, seconds: 4, adapters: { search: async query => { requested.push(query); return []; } } });
+      assert.equal(result.asset, null);
+      assert.equal(result.visualPlan.planner, 'configured-reasoning-model');
+      assert.deepEqual(requested, result.visualPlan.searchQueries);
     });
 
     await test('acquisition examine plusieurs vidéos, les classe avant les photos et choisit le meilleur', async () => {
@@ -220,7 +322,7 @@ async function test(name, fn) {
         { ...asset, file: undefined, fixtureOnly: false, kind: 'video', id: 'clip-a', url: 'https://fixture.invalid/a.mp4', info: { duration: 5 }, _rel: .4 },
         { ...asset, file: undefined, fixtureOnly: false, kind: 'video', id: 'clip-b', url: 'https://fixture.invalid/b.mp4', info: { duration: 15 }, _rel: .9 },
       ];
-      const result = await verified.acquireForNarration({ narration, seconds: 6, adapters: {
+      const result = await verified.acquireForNarration({ narration, seconds: 6, useReasoning: false, adapters: {
         search: async text => { searched.push(text); return candidates; },
         download: async candidate => {
           downloaded.push(candidate.id);

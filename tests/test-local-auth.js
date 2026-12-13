@@ -38,6 +38,15 @@ async function test(name, fn) {
     assert.equal(payload.uid, users[0].id);
     assert.equal(payload.role, 'admin');
   });
+  await test('authentification mono-utilisateur reste opt-in et les API restent fermées sans session', async () => {
+    delete process.env.SINGLE_USER;
+    assert.equal(auth.singleUserEnabled(), false);
+    assert.equal(await auth.ensureSingleUser(), null);
+    let status = null, continued = false;
+    auth.required({ user: null }, { status(code) { status = code; return this; }, json() {} }, () => { continued = true; });
+    assert.equal(status, 401);
+    assert.equal(continued, false);
+  });
   await test('SINGLE_USER s’attache au même propriétaire existant sans recréer de compte', async () => {
     process.env.SINGLE_USER = '1'; process.env.OWNER_EMAIL = 'admin@example.test';
     const user = await auth.ensureSingleUser();

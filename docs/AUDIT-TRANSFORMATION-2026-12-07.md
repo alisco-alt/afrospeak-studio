@@ -1,5 +1,7 @@
 # Audit de AfroSpeak Studio — état réel au 7 décembre 2026
 
+> Rapport d’audit historique, conservé comme journal de décision. Il n’est pas la source d’exploitation actuelle. Pour l’état opérationnel, les commandes, le statut des tests, la migration et les limites de production pilote, utiliser `docs/MOTEUR-LOCAL.md` uniquement.
+
 ## Résumé exécutif
 
 Le dépôt n'est pas un projet vide à réécrire : il contient un moteur de production substantiel et plusieurs générations de corrections, ainsi que des rendus MP4 de preuve antérieurs. La chaîne principale **brief/script → storyboard → médias → voix → sous-titres → rendu FFmpeg → contrôle qualité** est implémentée. Les modules chargés et les tests unitaires établissent des capacités réelles, mais ne suffisent pas à affirmer qu'une production complète et reproductible fonctionne dans cette session.
