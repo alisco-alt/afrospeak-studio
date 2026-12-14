@@ -62,11 +62,11 @@ async function test(name, fn) {
           planner: async () => { used++; return { model: 'local-reasoner', data: {
             subjectType: 'general_fact', primarySubject: 'Filière cacao ivoirienne', entities: ['Côte d’Ivoire'], locations: ['Côte d’Ivoire'],
             sequences: [
-              { index: 1, visual: 'Plantations de cacao et cabosses sur les arbres', searchQuery: 'plantations cacao Côte d’Ivoire cabosses', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'montre la production agricole mentionnée' },
-              { index: 2, visual: 'Producteurs ouvrant des cabosses et récoltant les fèves', searchQuery: 'producteurs récolte cabosses cacao Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'illustre la récolte sans prétendre prouver un chiffre' },
-              { index: 3, visual: 'Transformation des fèves dans une usine', searchQuery: 'usine transformation fèves cacao Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'montre la transformation de la filière' },
-              { index: 4, visual: 'Chargement de sacs et conteneurs pour exportation', searchQuery: 'export cacao conteneurs port Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'illustre les échanges internationaux' },
-              { index: 5, visual: 'Graphique sourcé des cours mondiaux du cacao', searchQuery: 'cours mondiaux cacao données marché', evidenceType: 'illustrative_data', temporalContext: 'données datées', geography: '', reason: 'représente le marché mondial sans inventer de valeur' },
+              { index: 1, visual: 'Plantations de cacao et cabosses sur les arbres', searchQuery: 'plantations cacao Côte d’Ivoire cabosses', alternateQueries: ['plantations cacao Côte d’Ivoire cabosses archive sequence', 'plantations cacao Côte d’Ivoire cabosses documentary footage'], evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'montre la production agricole mentionnée' },
+              { index: 2, visual: 'Producteurs ouvrant des cabosses et récoltant les fèves', searchQuery: 'producteurs récolte cabosses cacao Côte d’Ivoire', alternateQueries: ['producteurs récolte cabosses cacao Côte d’Ivoire archive sequence', 'producteurs récolte cabosses cacao Côte d’Ivoire documentary footage'], evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'illustre la récolte sans prétendre prouver un chiffre' },
+              { index: 3, visual: 'Transformation des fèves dans une usine', searchQuery: 'usine transformation fèves cacao Côte d’Ivoire', alternateQueries: ['usine transformation fèves cacao Côte d’Ivoire archive sequence', 'usine transformation fèves cacao Côte d’Ivoire documentary footage'], evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'montre la transformation de la filière' },
+              { index: 4, visual: 'Chargement de sacs et conteneurs pour exportation', searchQuery: 'export cacao conteneurs port Côte d’Ivoire', alternateQueries: ['export cacao conteneurs port Côte d’Ivoire archive sequence', 'export cacao conteneurs port Côte d’Ivoire documentary footage'], evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'illustre les échanges internationaux' },
+              { index: 5, visual: 'Graphique sourcé des cours mondiaux du cacao', searchQuery: 'cours mondiaux cacao données marché', alternateQueries: ['cours mondiaux cacao données marché archive sequence', 'cours mondiaux cacao données marché documentary footage'], evidenceType: 'illustrative_data', temporalContext: 'données datées', geography: '', reason: 'représente le marché mondial sans inventer de valeur' },
             ],
           } }; },
         });
@@ -74,8 +74,34 @@ async function test(name, fn) {
       assert.equal(plan.planner, 'configured-reasoning-model');
       assert.equal(plan.model, 'local-reasoner');
       assert.equal(plan.sequences.length, 5);
-      assert.deepEqual(plan.searchQueries, plan.sequences.map(sequence => sequence.searchQuery));
+      assert(plan.sequences.every(sequence => plan.searchQueries.includes(sequence.searchQuery)));
+      assert(plan.searchQueries.length > plan.sequences.length);
+      assert(plan.searchQueries.includes(plan.sequences[0].alternateQueries[0]));
       assert.equal(plan.sequences[4].evidenceType, 'illustrative_data');
+    });
+
+    await test('direction visuelle persistée est réutilisée seulement si narration et sujet n’ont pas changé', async () => {
+      let calls = 0;
+      const planner = async () => { calls++; return { model: 'local-reasoner', data: {
+        subjectType: 'general_fact', primarySubject: 'Port d’Abidjan', entities: [], locations: ['Abidjan'],
+        sequences: [
+          { index: 1, visual: 'navires au terminal du port d’Abidjan', searchQuery: 'navires terminal port Abidjan',
+            alternateQueries: ['port Abidjan porte-conteneurs', 'Abidjan harbour vessel documentary'],
+            evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Abidjan', reason: 'montre les navires mentionnés' },
+          { index: 2, visual: 'grues déplaçant des conteneurs au quai', searchQuery: 'grues conteneurs quai port Abidjan',
+            alternateQueries: ['Abidjan port container cranes', 'chargement conteneurs port ivoirien'],
+            evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Abidjan', reason: 'montre l’activité des quais' },
+        ],
+      } }; };
+      const first = await verified.visualSearchPlanWithModel('Les navires arrivent au port d’Abidjan.', 'Port cacao', { planner });
+      const second = await verified.visualSearchPlanWithModel('Les navires arrivent au port d’Abidjan.', 'Port cacao', { planner, cachedPlan: first });
+      assert.equal(calls, 1);
+      assert.equal(second.reused, true);
+      assert.deepEqual(second.searchQueries, first.searchQueries);
+      const changed = await verified.visualSearchPlanWithModel('Les navires arrivent au port de San Pedro.', 'Port cacao', { planner, cachedPlan: first });
+      assert.equal(calls, 2);
+      assert.equal(changed.reused, false);
+      assert.notEqual(changed.inputSha256, first.inputSha256);
     });
 
     await test('direction visuelle invalide revient explicitement à l’heuristique', async () => {
@@ -305,8 +331,8 @@ async function test(name, fn) {
       const requested = [];
       const directionPlanner = async () => ({ data: { subjectType: 'general_fact', primarySubject: 'cacao ivoirien',
         sequences: [
-          { index: 1, visual: 'plantations de cacao avec cabosses visibles', searchQuery: 'plantations cacao cabosses Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'production décrite' },
-          { index: 2, visual: 'producteurs récoltant et ouvrant les cabosses', searchQuery: 'producteurs récolte cabosses cacao Côte d’Ivoire', evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'action de récolte' },
+          { index: 1, visual: 'plantations de cacao avec cabosses visibles', searchQuery: 'plantations cacao cabosses Côte d’Ivoire', alternateQueries: ['plantations cacao cabosses Côte d’Ivoire archive sequence', 'plantations cacao cabosses Côte d’Ivoire documentary footage'], evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'production décrite' },
+          { index: 2, visual: 'producteurs récoltant et ouvrant les cabosses', searchQuery: 'producteurs récolte cabosses cacao Côte d’Ivoire', alternateQueries: ['producteurs récolte cabosses cacao Côte d’Ivoire archive sequence', 'producteurs récolte cabosses cacao Côte d’Ivoire documentary footage'], evidenceType: 'documentary_broll', temporalContext: 'générique', geography: 'Côte d’Ivoire', reason: 'action de récolte' },
         ] } });
       const result = await verified.acquireForNarration({ narration: 'La filière cacao ivoirienne progresse.',
         directionPlanner, seconds: 4, adapters: { search: async query => { requested.push(query); return []; } } });

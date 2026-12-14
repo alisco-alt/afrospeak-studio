@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const qc = require('../lib/qualityGate');
+const tts = require('../lib/tts');
 const dense = require('../lib/denseMontage');
 const local = require('../lib/localProduction');
 const { run, FFMPEG } = require('../lib/util');
@@ -12,7 +13,7 @@ async function test(name, fn) { try { await fn(); ok++; console.log('  ✓ ' + n
 const clone = o => JSON.parse(JSON.stringify(o));
 function fixture() {
   return {
-    technical: { decoded: true, width: 1920, height: 1080, videoCodec: 'h264', audioCodec: 'aac', pixFmt: 'yuv420p', fps: 30, duration: 6, audioDuration: 6 },
+    technical: { decoded: true, width: 1920, height: 1080, videoCodec: 'h264', audioCodec: 'aac', audioStream: true, audioMeanVolumeDb: -24, audioPeakVolumeDb: -3, pixFmt: 'yuv420p', fps: 30, duration: 6, audioDuration: 6 },
     frames: [{ dark: false, bars: false }, { dark: false, bars: false }],
     shots: [0, 1, 2].map(i => ({ start: i * 2, duration: 2, subject: 'port', asset: { title: 'Port Abidjan Côte Ivoire', sha256: 'hash-' + i } })),
     cues: [0, 1, 2].map(i => ({ start: i * 2, end: i * 2 + 2, text: 'Le port avance' })),
@@ -23,6 +24,29 @@ function fixture() {
 async function main() {
   await test('fixture conforme PASS', () => assert.equal(qc.evaluate(fixture(), { topic: 'Port Abidjan' }).status, 'pass'));
   await test('master non décodable bloqué même seuil zéro', () => { const f = fixture(); f.technical.decoded = false; assert.equal(qc.evaluate(f, { threshold: 0 }).status, 'fail'); });
+  for (const [name, update] of [['piste absente', t => { t.audioStream = false; }], ['signal silencieux', t => { t.audioMeanVolumeDb = -70; t.audioPeakVolumeDb = -60; }], ['mesure manquante', t => { t.audioPeakVolumeDb = null; }]]) {
+    await test(`signal audio ${name} est un échec critique`, () => { const f = fixture(); update(f.technical); const r = qc.evaluate(f); assert.equal(r.checks.find(c => c.id === 'audio_signal').status, 'fail'); assert.equal(r.status, 'fail'); });
+  }
+  await test('mesure de volume FFmpeg comprend les dB et le silence', () => {
+    assert.equal(qc.parseVolumeDb('mean_volume: -24.3 dB', 'mean'), -24.3);
+    assert.equal(qc.parseVolumeDb('max_volume: -inf dB', 'max'), null);
+  });
+  await test('validation audio narration exige codec, durée cohérente et signal audible', async () => {
+    const file = path.join(os.tmpdir(), `voice-validation-${process.pid}.aac`);
+    fs.writeFileSync(file, Buffer.alloc(256, 1));
+    const runner = async (binary, args) => args.includes('-show_streams')
+      ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac', duration: '1.2' }], format: { duration: '1.2' } }), stderr: '' }
+      : { stdout: '', stderr: '[Parsed_volumedetect] mean_volume: -24.0 dB\n[Parsed_volumedetect] max_volume: -2.0 dB' };
+    try {
+      const valid = await tts.validateSpeechAudio(file, 'Le port ouvre ses quais.', { runner });
+      assert.equal(valid.status, 'pass'); assert.equal(valid.codec, 'aac'); assert(valid.meanVolumeDb > -55);
+      const silentRunner = async (binary, args) => args.includes('-show_streams')
+        ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac', duration: '1.2' }] }), stderr: '' }
+        : { stdout: '', stderr: 'mean_volume: -inf dB\nmax_volume: -inf dB' };
+      await assert.rejects(() => tts.validateSpeechAudio(file, 'Le port ouvre ses quais.', { runner: silentRunner }), { code: 'VOICE_AUDIO_SILENT' });
+      await assert.rejects(() => tts.validateSpeechAudio(file, 'Le port ouvre ses quais.', { runner, expectedDuration: 4 }), { code: 'VOICE_AUDIO_DURATION_MISMATCH' });
+    } finally { fs.rmSync(file, { force: true }); }
+  });
   for (const [key, value] of [['width', 1080], ['height', 1920], ['fps', 25], ['duration', 5], ['audioDuration', 4], ['videoCodec', 'vp9'], ['audioCodec', 'mp3'], ['pixFmt', 'yuv444p']]) {
     await test(`anomalie technique ${key} bloquée`, () => { const f = fixture(); f.technical[key] = value; assert.equal(qc.evaluate(f, { expected: { width: 1920, height: 1080, fps: 30, duration: 6 } }).status, 'fail'); });
   }
@@ -95,6 +119,7 @@ async function main() {
     await test('CLI refuse option inconnue et valeur manquante', () => {
       const {args}=require('../scripts/produce-local');
       assert.throws(()=>args(['--script']),/Valeur manquante/);assert.throws(()=>args(['--unknown','x']),/inconnue/);
+      assert.throws(()=>require('../scripts/produce-local').validateOptions({output:'not-a-video.mov'}),/\.mp4/);
       assert.equal(args(['--script','x','--strict']).strict,true);
     });
     await test('auto timeline depuis dates explicites', () => { const f=dense.figureFor('En 2020, début des travaux ; puis en 2022, ouverture.');assert.equal(f.type,'timeline');assert.deepEqual(f.events.map(e=>e.year),[2020,2022]); });
