@@ -147,7 +147,14 @@ function distinctFrames(dir, prefix, count = 4) {
       assert.match(seenUrl, /output_modalities=text/);
       assert.equal(vision.zeroCost(catalog[1]), true);
       for (const row of catalog.slice(2)) assert.equal(vision.zeroCost(row), false, row.id);
+      assert.equal(vision.isZeroPrice('0'), true);
+      assert.equal(vision.isZeroPrice('0.0'), true);
+      assert.equal(vision.isZeroPrice('0.00'), true);
+      assert.equal(vision.isZeroPrice('0.000'), true);
+      assert.equal(vision.isZeroPrice('0.01'), false);
+      assert.equal(vision.isZeroPrice(null), false);
       assert.equal(vision.zeroCost(meta('vendor/numeric-zero', { prompt: 0, completion: 0, image: 0, request: 0 })), true);
+      assert.equal(vision.zeroCost(meta('vendor/decimal-zero', { prompt: '0.0', completion: '0.00', image: '0.000', request: '0' })), true);
       assert.equal(vision.zeroCost(meta('vendor/unknown-image-price', { prompt: '0', completion: '0', request: '0' })), false);
       assert.equal(vision.zeroCost(meta('vendor/empty-endpoints', priced(), { endpoints: [] })), false);
     });
@@ -165,6 +172,35 @@ function distinctFrames(dir, prefix, count = 4) {
       endpointRows = [{ name: 'conditional', pricing: { prompt: '0', completion: '0', image: '0.01', request: '0' } }];
       vision._resetCatalogCache();
       await assert.rejects(vision.selectVision({ provider: 'openrouter', model: 'auto' }), /endpoint effectivement disponible/);
+    });
+
+    await test('openRouterEndpointIsFreeAndAvailable examine réellement les prix et disponibilités de chaque endpoint', async () => {
+      process.env.OPENROUTER_BASE_URL = 'https://openrouter.test/api/v1';
+      const model = { id: 'vendor/model', architecture: { input_modalities: ['image'], output_modalities: ['text'] },
+        pricing: { prompt: '0', completion: '0', image: '0', request: '0' } };
+      let rows = [];
+      global.fetch = async () => response({ data: { endpoints: rows } });
+      rows = [{ is_available: true, pricing: { prompt: '0.0', completion: '0', image: '0.00', request: '0.000' } }];
+      assert.equal(await vision.openRouterEndpointIsFreeAndAvailable(model, 'test-key'), true);
+      rows = [{ is_available: false, pricing: { prompt: '0', completion: '0', image: '0', request: '0' } }];
+      assert.equal(await vision.openRouterEndpointIsFreeAndAvailable(model, 'test-key'), false);
+      rows = [{ is_available: true, pricing: { prompt: '0', completion: '0', image: '0.0001', request: '0' } }];
+      assert.equal(await vision.openRouterEndpointIsFreeAndAvailable(model, 'test-key'), false);
+      rows = [{ is_available: true, pricing: { prompt: '0', completion: '0', image: null, request: '0' } }];
+      assert.equal(await vision.openRouterEndpointIsFreeAndAvailable(model, 'test-key'), false);
+      rows = [];
+      assert.equal(await vision.openRouterEndpointIsFreeAndAvailable(model, 'test-key'), false);
+    });
+
+    await test('parseBatch valide chaque objet réellement et rejette les indices ambigus', async () => {
+      const valid = { results: [1, 2, 3, 4].map(index => ({ index, verdict: 'MATCH', reason: `frame ${index}` })) };
+      assert.deepEqual(vision.parseBatch(JSON.stringify(valid), 4).map(x => x.index), [1, 2, 3, 4]);
+      await assert.rejects(async () => vision.parseBatch('not json', 4), /JSON strict/);
+      await assert.rejects(async () => vision.parseBatch(JSON.stringify({ results: valid.results.slice(0, 3) }), 4), /incomplète/);
+      const duplicate = structuredClone(valid); duplicate.results[3].index = 3;
+      await assert.rejects(async () => vision.parseBatch(JSON.stringify(duplicate), 4), /ambiguë/);
+      const unknown = structuredClone(valid); unknown.results[0].verdict = 'MAYBE';
+      await assert.rejects(async () => vision.parseBatch(JSON.stringify(unknown), 4), /invalide/);
     });
 
     await test('OpenRouter envoie quatre images multimodales dans une requête JSON structurée', async () => {

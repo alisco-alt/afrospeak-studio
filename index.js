@@ -120,7 +120,7 @@ ${c.b}PRODUCTION${c.r}
   --style <s>              ecofin | brut | moneyradar | doc    (défaut: ecofin)
   --minutes <n>            Durée cible en minutes             (défaut: 5)
   --quality <q>            draft | high | max                 (défaut: high)
-  --voice <p>              auto | elevenlabs | openai | google
+  --voice <p>              auto | edge | openvoice | elevenlabs | openai | google
   --captions <m>           karaoke | word | phrase | none
   --script <fichier>       Production à partir d’un script TXT/JSON
   --output <fichier.mp4>   Sortie (ne doit pas exister)
@@ -128,9 +128,8 @@ ${c.b}PRODUCTION${c.r}
   --vision-provider <id>   auto | ollama | openrouter | groq
   --vision-model <nom>     Modèle multimodal vérifié (défaut : auto)
   --offline                Mode fixture sans réseau/modèle (tests seulement)
-  --offline-fixtures <json>Fixtures locales pour le contrat média en mode offline
+  --offline-fixtures <json> Fixtures pour le contrôle offline (non livrable)
   --strict                 Bloque aussi le pipeline historique si QC en échec
-  --retries <0-3>          Reprises bornées (défaut : 1)
   --thumbnail              Crée aussi deux miniatures PNG Remotion (16:9 + 9:16)
   --thumbnail-title "<t>"  Titre miniature facultatif, 3 à 6 mots
   --review                 Pause de validation des médias avant montage
@@ -282,6 +281,14 @@ async function doctor() {
 function briefFromArgs(a, topic) {
   const channelId = typeof a.channel === 'string' ? a.channel.trim().toLowerCase() : 'afrospeak';
   if (channelId !== 'afrospeak') throw new Error(`Canal inconnu « ${channelId} » : seul le profil afrospeak est configuré.`);
+  const voice = String(a.voice || 'auto').toLowerCase();
+  if (!['auto', 'edge', 'openvoice', 'elevenlabs', 'openai', 'google'].includes(voice)) {
+    throw new Error(`Voix non prise en charge pour une livraison : ${voice}`);
+  }
+  const visionProvider = String(a['vision-provider'] || 'auto').toLowerCase();
+  if (!['auto', 'ollama', 'openrouter', 'groq'].includes(visionProvider)) {
+    throw new Error(`Fournisseur vision invalide : ${visionProvider}`);
+  }
   const accounts = [];
   if (a.accounts && typeof a.accounts === 'string') {
     for (const chunk of a.accounts.split(',')) {
@@ -297,7 +304,7 @@ function briefFromArgs(a, topic) {
     style: a.style || 'ecofin',
     minutes: Number(a.minutes) || 5,
     quality: a.quality || 'high',
-    voiceProvider: a.voice || 'auto',
+    voiceProvider: voice,
     captionMode: typeof a.captions === 'string' ? a.captions : '',
     creditCorner: a['credit-corner'] || 'bottom-right',
     creditSize: a['credit-size'] || 'small',
@@ -442,11 +449,18 @@ async function pickTopics(count, a) {
 
 /* ──────────────────────────── main ──────────────────────────── */
 
-async function main() {
-  const a = parseArgs(process.argv);
+async function main(argv = process.argv) {
+  const a = parseArgs(argv);
 
   if (a.help || a.h) { console.log(HELP); return; }
   if (a.doctor) return doctor();
+  if (a['no-grade']) throw new Error('--no-grade est refusé : le contrôle qualité ne peut pas être désactivé.');
+  if (a['allow-degraded-voice']) throw new Error('--allow-degraded-voice est refusé : aucune narration dégradée/silencieuse ne peut être livrée.');
+  if (a.retries !== undefined) throw new Error('--retries n’est pas pris en charge par le moteur partagé.');
+  if (a['piper-model']) throw new Error('--piper-model n’est pas pris en charge par le moteur partagé.');
+  if (a['grade-look']) throw new Error('--grade-look n’est pas pris en charge par le moteur partagé.');
+  if (a['offline-fixtures'] && !a.offline) throw new Error('--offline-fixtures exige --offline.');
+  if (a.offline && a.script) throw new Error('--offline teste uniquement des fixtures et ne produit pas de script.');
   if (a.offline) {
     if (typeof a['offline-fixtures'] !== 'string') {
       throw new Error('--offline est réservé aux tests sans réseau et exige --offline-fixtures <json>');
@@ -468,6 +482,7 @@ async function main() {
   }
   if (a.script) {
     if (typeof a.script !== 'string') throw new Error('--script attend un fichier');
+    if (a.output && (typeof a.output !== 'string' || !/\.mp4$/i.test(a.output))) throw new Error('--output doit désigner un fichier .mp4');
     const scriptFourni = fs.readFileSync(path.resolve(a.script), 'utf8');
     const brief = briefFromArgs(a, typeof a.topic === 'string' ? a.topic : '');
     brief.scriptFourni = scriptFourni;
@@ -628,4 +643,4 @@ function runCli(entry = main, argv = process.argv) {
 
 if (require.main === module) runCli();
 
-module.exports = { produce, pickTopics, doctor, briefFromArgs, cliKeepsProcessAlive, finalizeProcess, runCli };
+module.exports = { main, produce, pickTopics, doctor, briefFromArgs, cliKeepsProcessAlive, finalizeProcess, runCli };
