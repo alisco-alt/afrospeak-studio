@@ -6,16 +6,40 @@ const { fetchBuf } = require('../lib/util');
 (async () => {
   let ok = 0;
   const test = async (name, fn) => { await fn(); ok++; console.log('  ✓ ' + name); };
-  await test('adresses IPv4/IPv6 privées, loopback et link-local reconnues', async () => {
-    for (const address of ['127.0.0.1', '10.2.3.4', '172.16.0.1', '192.168.1.1', '169.254.169.254', '::1', 'fc00::1', 'fe80::1']) {
-      assert.equal(isPrivateAddress(address), true, address);
+  await test('IPv4/IPv6 privées, réservées, compatibles, mappées et NAT64 sont bloquées', async () => {
+    for (const address of [
+      '0.0.0.0', '10.0.0.1', '100.64.0.1', '127.0.0.1', '169.254.169.254',
+      '172.16.0.1', '192.0.2.1', '192.168.1.1', '198.18.0.1', '198.51.100.1',
+      '203.0.113.1', '224.0.0.1', '240.0.0.1', '255.255.255.255',
+      '::', '::1', '::ffff:127.0.0.1', '::127.0.0.1', '::7f00:1',
+      '64:ff9b::a9fe:a9fe', '64:ff9b:1::a9fe:a9fe', 'fd00::1', 'fe80::1',
+      'ff02::1', '2001:db8::1', '2001::1', '2002:7f00:1::1', '3fff::1',
+    ]) assert.equal(isPrivateAddress(address), true, address);
+    for (const address of ['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111']) {
+      assert.equal(isPrivateAddress(address), false, address);
     }
-    assert.equal(isPrivateAddress('8.8.8.8'), false);
+  });
+  await test('DNS examine toutes les adresses A et AAAA et échoue fermé', async () => {
+    let optionsSeen;
+    const publicLookup = async (_host, options) => {
+      optionsSeen = options;
+      return [{ address: '8.8.8.8', family: 4 }, { address: '2606:4700:4700::1111', family: 6 }];
+    };
+    const resolved = await require('../lib/urlSecurity').resolvePublicHttpUrl('https://media.example.com/a', { lookup: publicLookup });
+    assert.equal(resolved.addresses.length, 2);
+    assert.deepEqual(optionsSeen, { all: true, verbatim: true });
+    for (const bad of [
+      [{ address: '8.8.8.8', family: 4 }, { address: '169.254.169.254', family: 4 }],
+      [{ address: '8.8.8.8', family: 4 }, { address: 'fd00::1', family: 6 }],
+      [],
+    ]) await assert.rejects(() => require('../lib/urlSecurity').resolvePublicHttpUrl('https://media.example.com/a', {
+      lookup: async () => bad,
+    }), /privée|interne|réservé|non résolue/);
   });
   await test('URL non HTTP, localhost et DNS privé refusés avant fetch', async () => {
     await assert.rejects(() => validatePublicHttpUrl('file:///etc/passwd'), /HTTP/);
     await assert.rejects(() => validatePublicHttpUrl('http://localhost/admin'), /local/);
-    await assert.rejects(() => validatePublicHttpUrl('http://example.test/', { lookup: async () => [{ address: '10.0.0.4', family: 4 }] }), /privée/);
+    await assert.rejects(() => validatePublicHttpUrl('http://example.test/', { lookup: async () => [{ address: '10.0.0.4', family: 4 }] }), /privée|interne|réservé/);
   });
   await test('les redirections vers une adresse interne sont bloquées avant le second fetch', async () => {
     const original = global.fetch;
@@ -40,6 +64,25 @@ const { fetchBuf } = require('../lib/util');
       await assert.rejects(() => fetchBuf('http://93.184.216.34/start', { retries: 0, timeout: 1000, safeRedirects: true }), /privée/);
       assert.equal(calls, 2);
     } finally { global.fetch = original; }
+  });
+  await test('une redirection multi-sauts re-résout puis refuse tout DNS A/AAAA privé avant connexion', async () => {
+    const util = require('../lib/util');
+    const { resolvePublicHttpUrl } = require('../lib/urlSecurity');
+    const lookups = [], requests = [];
+    const resolve = url => resolvePublicHttpUrl(url, { lookup: async host => {
+      lookups.push(host);
+      if (host === 'media.example.com') return [{ address: '93.184.216.34', family: 4 }];
+      if (host === 'cdn.example.com') return [{ address: '8.8.8.8', family: 4 }, { address: '::ffff:127.0.0.1', family: 6 }];
+      throw new Error('unexpected host');
+    } });
+    const redirectResponse = { status: 302, headers: { get: key => key === 'location' ? 'https://cdn.example.com/private' : null } };
+    await assert.rejects(() => util._fetchWithSafeRedirects('https://media.example.com/start', {}, {
+      resolvePublicHttpUrl: resolve,
+      requestPinnedHttp: async resolved => { requests.push(resolved.host); return redirectResponse; },
+      fetch: async () => { throw new Error('IP literal path unexpectedly used'); },
+    }), /privée|réservée/);
+    assert.deepEqual(lookups, ['media.example.com', 'cdn.example.com']);
+    assert.deepEqual(requests, ['media.example.com']);
   });
   await test('la socket utilise l’IP DNS validée plutôt que de résoudre une seconde fois (anti-rebinding)', async () => {
     const http = require('node:http'); const util = require('../lib/util');
