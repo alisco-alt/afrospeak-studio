@@ -13,6 +13,9 @@ async function main() {
     'desktop server must bind loopback unless explicitly configured/hosted');
   assert.match(serverSource, /app\.listen\(_port, HOST/);
   assert.match(launcher, /AFROSPEAK_LOCAL_MODE=1/);
+  assert.match(launcher, /export SINGLE_USER=1/);
+  assert.match(launcher, /export AFROSPEAK_FREE_LLM_ONLY=1/);
+  assert.match(launcher, /export AFROSPEAK_LLM_PROVIDERS=openrouter,groq/);
   assert.match(launcher, /AFROSPEAK_HOST=.*127\.0\.0\.1/);
   assert.match(launcher, /npm ci --ignore-scripts/);
   assert.equal(pkg.scripts.start, 'bash scripts/start-local.sh');

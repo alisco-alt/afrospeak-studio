@@ -6,9 +6,11 @@
 
 - le navigateur accède à `http://localhost:7860`;
 - le serveur écoute uniquement sur `127.0.0.1` (pas sur le réseau local);
+- le profil local active le mode propriétaire unique : aucun login à saisir dans le navigateur, tandis que le modèle de propriétaire/permissions reste en place pour préserver l’isolation des projets;
 - comptes/projets et fichiers sont stockés dans `data/` et `output/` sur cette machine;
 - les rendus exécutés par AfroSpeak sont des processus locaux, notamment FFmpeg;
-- les fournisseurs LLM cloud sont bloqués en mode local par défaut; les TTS OpenAI/ElevenLabs et la vision cloud sont également soumis à des opt-in distincts;
+- les appels LLM distants sont bloqués par défaut; pour une session autorisée, `AFROSPEAK_ALLOW_CLOUD=1 npm start` n’autorise dans ce profil que les fournisseurs OpenRouter et Groq, avec leurs entrées marquées gratuites. Le texte envoyé quitte alors l’ordinateur; les quotas et conditions des paliers gratuits peuvent évoluer;
+- les TTS OpenAI/ElevenLabs et la vision cloud restent bloqués par défaut et exigent des opt-in distincts;
 - le script n’installe aucune dépendance et ne télécharge aucun modèle. Il vérifie les outils et affiche les manques sans masquer un démarrage incomplet.
 
 Le serveur local peut être lancé sans moteur d’IA, mais **cela ne signifie pas qu’une production vidéo complète est prête**. Les capacités réelles dépendent des composants diagnostiqués ci-dessous.
@@ -41,6 +43,8 @@ npm run doctor
 ```
 
 Aucun composant volumineux n’est installé par `npm start`. Vérifier l’espace disque avant d’ajouter des modèles locaux; le serveur utilise les ressources CPU/GPU/RAM et le disque de l’ordinateur.
+
+Les clés LLM peuvent être saisies dans **Réglages → Configuration** (OpenRouter et Groq) ou ajoutées dans un `.env` local non partagé à la racine (`OPENROUTER_API_KEY=…`, `GROQ_API_KEY=…`). Le profil desktop n’autorise que ces deux fournisseurs et leurs modèles marqués gratuits; l’opt-in ci-dessus reste nécessaire avant tout appel distant. Ne jamais coller une clé dans le terminal partagé ou dans un ticket.
 
 ## Diagnostic et modèles locaux
 

@@ -40,17 +40,28 @@ fi
 # LLM cloud disabled, and no paid TTS calls. Public media downloads and the
 # free Edge/Google voice adapters still require internet when selected.
 export AFROSPEAK_LOCAL_MODE=1
+# Local desktop use is single-owner: preserve ownership/admin checks internally,
+# but avoid making the owner create or enter a login for their own loopback app.
+export SINGLE_USER=1
 export AFROSPEAK_HOST="${AFROSPEAK_HOST:-127.0.0.1}"
 export PORT="${PORT:-7860}"
+# The desktop profile is deliberately locked to the two requested free LLM
+# providers, even if another provider key is present in .env or config.json.
+# Cloud calls remain opt-in per launch via AFROSPEAK_ALLOW_CLOUD=1.
+export AFROSPEAK_FREE_LLM_ONLY=1
+export AFROSPEAK_LLM_PROVIDERS=openrouter,groq
+printf '  ✓ Connexion  mode propriétaire local (aucun écran de login)\n'
 case "$AFROSPEAK_HOST" in
   127.0.0.1|localhost|::1) ;;
   *) echo "  ⚠ Écoute réseau activée sur $AFROSPEAK_HOST : ne pas exposer sans authentification et pare-feu." ;;
 esac
 if [[ "${AFROSPEAK_ALLOW_CLOUD:-0}" == "1" ]]; then
-  echo "  ! Cloud LLM explicitement autorisé (la facturation éventuelle dépend du compte/modèle)."
+  echo "  ! LLM distant activé : seuls OpenRouter/Groq et leurs modèles marqués gratuits sont autorisés."
+  echo "    Le texte du projet est envoyé au fournisseur choisi; quotas et conditions peuvent évoluer."
 else
   export AFROSPEAK_ALLOW_CLOUD=0
-  echo "  ✓ LLM cloud bloqué par défaut; Ollama local reste utilisable."
+  echo "  ✓ LLM distant bloqué; opt-in : AFROSPEAK_ALLOW_CLOUD=1 npm start"
+  echo "    (après configuration des clés, seuls OpenRouter/Groq gratuits sont autorisés)."
 fi
 if [[ "${AFROSPEAK_ALLOW_PAID:-0}" == "1" ]]; then
   echo "  ! TTS payant explicitement autorisé (ElevenLabs/OpenAI)."

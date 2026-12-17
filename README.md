@@ -24,7 +24,7 @@ Installation, droits, conditions de licence Remotion et exemples :
 
 | Mode | Commande | Pour qui |
 |---|---|---|
-| **Studio local** | `npm start` puis ouvrez `http://localhost:7860` | Interface sur votre ordinateur; fichiers et comptes en local par défaut |
+| **Studio local** | `npm start` puis ouvrez `http://localhost:7860` | Interface personnelle sans écran de connexion; projets et fichiers locaux par défaut |
 | **CLI autonome** | `node index.js --topic "…"` | production en lot, pilote automatique |
 
 ```bash
@@ -33,11 +33,14 @@ npm start                  # interface locale : http://localhost:7860
 npm run doctor             # diagnostic opérationnel des composants
 ```
 
-`npm start` utilise le profil local : stockage local, écoute sur `127.0.0.1`,
-LLM cloud et fournisseurs de voix payants désactivés par défaut. Le lancement
-de l’interface ne signifie pas que les dépendances de production vidéo sont
-installées. Voir [Démarrage local-first Ubuntu](docs/LOCAL-FIRST-UBUNTU.md)
-pour les prérequis et la distinction entre moteurs présents et fonctionnels.
+`npm start` utilise le profil local : propriétaire unique sans login, stockage
+local et écoute sur `127.0.0.1`. Les appels LLM distants restent bloqués par
+défaut; avec `AFROSPEAK_ALLOW_CLOUD=1 npm start`, la cascade est verrouillée
+sur les modèles marqués gratuits d’OpenRouter/Groq. Les fournisseurs de voix
+payants restent désactivés. Le lancement de l’interface ne signifie pas que
+les dépendances de production vidéo sont installées. Voir
+[Démarrage local-first Ubuntu](docs/LOCAL-FIRST-UBUNTU.md) pour les prérequis
+et la distinction entre moteurs présents et fonctionnels.
 
 ---
 
@@ -73,15 +76,14 @@ bloquée; un démarrage réussi ne prouve pas qu’un MP4 peut être produit.
 
 ### Fournisseurs cloud : désactivés par défaut en mode local
 
-Le mode `npm start` privilégie les modèles installés localement et ne contacte
-pas le LLM cloud. Une clé API présente dans `.env` ne vaut pas autorisation de
-l’utiliser. Après vérification des tarifs et autorisation explicite de
-l’opérateur, le cloud LLM peut être activé pour cette session avec
-`AFROSPEAK_ALLOW_CLOUD=1 npm start`. Certains fournisseurs peuvent facturer
-l’usage; vérifiez leurs conditions et plafonds avant l’activation. Les TTS
-OpenAI/ElevenLabs demandent séparément `AFROSPEAK_ALLOW_PAID=1`. La vision cloud
-reste soumise à son opt-in `VISION_ALLOW_CLOUD=1` et aux contrôles de coût du
-fournisseur.
+Le mode `npm start` ne contacte pas le LLM cloud par défaut. Une clé API
+présente dans `.env` ne vaut pas autorisation de l’utiliser. Pour une session
+autorisée, `AFROSPEAK_ALLOW_CLOUD=1 npm start` active uniquement OpenRouter et
+Groq, et uniquement les modèles déclarés gratuits; le texte du projet est alors
+envoyé à ces fournisseurs, dont les quotas/conditions peuvent évoluer. Les
+clés se saisissent dans Réglages → Configuration ou dans un `.env` non partagé.
+Les TTS OpenAI/ElevenLabs demandent séparément `AFROSPEAK_ALLOW_PAID=1`. La
+vision cloud reste soumise à son opt-in `VISION_ALLOW_CLOUD=1`.
 
 ---
 
