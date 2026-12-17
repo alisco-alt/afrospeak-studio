@@ -47,6 +47,18 @@ const stockShot = i => ({ index: i, narration: `Le président Mamadi Doumbouya a
     assert.ok(shots.slice(24).every(shot => shot.appoint === true));
     assert.ok(shots.slice(24).every(shot => /cap 24/.test(shot.appointRaison)));
   });
+  await test('un budget global expiré empêche toute relance et marque les plans en appoint', async () => {
+    const shots = [stockShot(0), stockShot(1)];
+    let calls = 0;
+    const report = await agent.passeMatiereReelle(shots, {
+      deadlineAt: Date.now() - 1,
+      relancer: async () => { calls++; return null; },
+    });
+    assert.equal(calls, 0);
+    assert.equal(report.relances, 0);
+    assert.ok(shots.every(shot => shot.appoint === true));
+    assert.ok(shots.every(shot => /budget média\/QC global épuisé/.test(shot.appointRaison)));
+  });
   await test('l’échec reste non bloquant et marque appoint + raison', async () => {
     const shot = stockShot(4);
     const report = await agent.passeMatiereReelle([shot], { relancer: async () => { throw new Error('réseau mort'); } });
