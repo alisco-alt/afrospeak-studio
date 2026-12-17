@@ -68,7 +68,7 @@ async function main() {
       signal: AbortSignal.timeout(3000),
     });
     assert.equal(hostile.status, 403, 'local profile must reject cross-origin state-changing requests');
-    console.log('Résultat : 10 ok, 0 ko — boot local, API health et CORS/CSRF origin guard vérifiés');
+    console.log('Résultat : 10 ok, 0 ko — profil local, interface HTTP loopback et garde-fou d’origine vérifiés');
   } finally {
     if (child.exitCode === null && child.signalCode === null) {
       child.kill('SIGTERM');
