@@ -45,12 +45,6 @@ process.on('unhandledRejection', (reason) => {
 const fs = require('fs');
 const path = require('path');
 
-// Voie locale isolée AVANT le chargement des moteurs cloud historiques.
-if (require.main === module && process.argv.includes('--script')) {
-  require('./scripts/produce-local').main().catch(e => { console.error(e.message); process.exitCode = 1; });
-  return;
-}
-
 const util = require('./lib/util');
 const { DIRS, ensureDirs } = util;
 ensureDirs();
@@ -65,6 +59,7 @@ const scriptwriter = require('./lib/scriptwriter');
 const social = require('./lib/social');
 const tts = require('./lib/tts');
 const pipeline = require('./lib/pipeline');
+const productionEngine = require('./lib/productionEngine');
 const autopilot = require('./lib/autopilot');
 
 /* ────────────────────────── Présentation ────────────────────────── */
@@ -125,14 +120,16 @@ ${c.b}PRODUCTION${c.r}
   --style <s>              ecofin | brut | moneyradar | doc    (défaut: ecofin)
   --minutes <n>            Durée cible en minutes             (défaut: 5)
   --quality <q>            draft | high | max                 (défaut: high)
-  --voice <p>              auto | elevenlabs | openai | google
+  --voice <p>              auto | edge | openvoice | elevenlabs | openai | google
   --captions <m>           karaoke | word | phrase | none
-  --script <fichier>       Production 100 % locale TXT/JSON → master QC-passé
+  --script <fichier>       Production à partir d’un script TXT/JSON
   --output <fichier.mp4>   Sortie (ne doit pas exister)
-  --piper-model <fichier>  Modèle Piper français local
+  --channel <id>           Profil de chaîne (défaut : afrospeak)
+  --vision-provider <id>   auto | ollama | openrouter | groq
+  --vision-model <nom>     Modèle multimodal vérifié (défaut : auto)
+  --offline                Mode fixture sans réseau/modèle (tests seulement)
+  --offline-fixtures <json> Fixtures pour le contrôle offline (non livrable)
   --strict                 Bloque aussi le pipeline historique si QC en échec
-  --offline                Médias locaux uniquement (mode --script)
-  --retries <0-3>          Reprises bornées (défaut : 1)
   --thumbnail              Crée aussi deux miniatures PNG Remotion (16:9 + 9:16)
   --thumbnail-title "<t>"  Titre miniature facultatif, 3 à 6 mots
   --review                 Pause de validation des médias avant montage
@@ -176,11 +173,11 @@ async function doctor() {
   say.banner();
   console.log(`${c.b}Diagnostic de l'environnement${c.r}\n`);
 
-  // FFmpeg
+  // FFmpeg : une commande qui échoue doit rester un échec du diagnostic.
   try {
-    const { stderr } = await util.ffmpeg(['-version'], { loglevel: 'info' }).catch(e => ({ stderr: e.stderr || '' }));
+    await util.run(util.FFMPEG, ['-version'], { timeout: 15000 });
     say.ok(`FFmpeg   ${c.grey}${util.FFMPEG}${c.r}`);
-  } catch (e) { say.err('FFmpeg introuvable'); }
+  } catch (e) { say.err(`FFmpeg indisponible (${String(e.message).slice(0, 120)})`); }
   try {
     await util.run(util.FFPROBE, ['-version']);
     say.ok(`FFprobe  ${c.grey}disponible${c.r}`);
@@ -222,6 +219,18 @@ async function doctor() {
       say.info('OpenRouter ou Groq : une clé API et les scripts s\'améliorent tout seuls');
     }
   }
+
+  // Vision: sonde de capacité image et disponibilité réelle du fournisseur.
+  try {
+    const vision = await require('./lib/visionProvider').diagnose();
+    if (vision.ready) {
+      for (const engine of vision.available) say.ok(`Vision ${engine.provider} · ${engine.model} (${engine.costPolicy})`);
+      say.info('La sélection a confirmé une entrée multimodale image; seul un appel d’inférence confirme le chemin complet.');
+    } else {
+      say.err('Aucun moteur vision image fonctionnel détecté. Configurez un modèle Ollama visuel ou activez un fournisseur cloud compatible.');
+      for (const row of vision.failures) say.warn(`${row.provider}: ${row.reason}`);
+    }
+  } catch (error) { say.err(`Diagnostic vision impossible: ${error.message}`); }
 
   // Voix
   const voices = tts.availableProviders().filter(v => v !== 'silence');
@@ -270,6 +279,16 @@ async function doctor() {
 /* ─────────────────── Production d'une vidéo ─────────────────── */
 
 function briefFromArgs(a, topic) {
+  const channelId = typeof a.channel === 'string' ? a.channel.trim().toLowerCase() : 'afrospeak';
+  if (channelId !== 'afrospeak') throw new Error(`Canal inconnu « ${channelId} » : seul le profil afrospeak est configuré.`);
+  const voice = String(a.voice || 'auto').toLowerCase();
+  if (!['auto', 'edge', 'openvoice', 'elevenlabs', 'openai', 'google'].includes(voice)) {
+    throw new Error(`Voix non prise en charge pour une livraison : ${voice}`);
+  }
+  const visionProvider = String(a['vision-provider'] || 'auto').toLowerCase();
+  if (!['auto', 'ollama', 'openrouter', 'groq'].includes(visionProvider)) {
+    throw new Error(`Fournisseur vision invalide : ${visionProvider}`);
+  }
   const accounts = [];
   if (a.accounts && typeof a.accounts === 'string') {
     for (const chunk of a.accounts.split(',')) {
@@ -285,7 +304,7 @@ function briefFromArgs(a, topic) {
     style: a.style || 'ecofin',
     minutes: Number(a.minutes) || 5,
     quality: a.quality || 'high',
-    voiceProvider: a.voice || 'auto',
+    voiceProvider: voice,
     captionMode: typeof a.captions === 'string' ? a.captions : '',
     creditCorner: a['credit-corner'] || 'bottom-right',
     creditSize: a['credit-size'] || 'small',
@@ -307,6 +326,13 @@ function briefFromArgs(a, topic) {
      * affichait malgré tout « Vidéo prête ». `--review` la réactive pour
      * un rendu supervisé. */
     review: a.review === true,
+    channelId,
+    channel: config.channel(),
+    requireVerifiedMedia: true,
+    visionProvider: typeof a['vision-provider'] === 'string' ? a['vision-provider'] : 'auto',
+    visionModel: typeof a['vision-model'] === 'string' ? a['vision-model'] : 'auto',
+    offlineMedia: !!a.offline,
+    offlineFixturesPath: typeof a['offline-fixtures'] === 'string' ? path.resolve(a['offline-fixtures']) : '',
   };
 }
 
@@ -316,7 +342,7 @@ async function produce(brief) {
    * commande, « pilote automatique » veut dire : on monte. `--review`
    * rétablit la pause pour un rendu supervisé. */
   process.env.MEDIA_REVIEW = brief.review ? '1' : '0';
-  const proj = pipeline.createProject(brief);
+  const proj = productionEngine.createProject(brief);
   say.kv('Projet', proj.id);
   say.kv('Sujet', `${c.b}${brief.topic}${c.r}`);
   say.kv('Format / style', `${brief.format} · ${brief.style} · ${brief.minutes} min`);
@@ -344,7 +370,7 @@ async function produce(brief) {
   const iv = setInterval(render, 600);
 
   try {
-    await pipeline.run(proj.id);
+    await productionEngine.run(proj.id);
     clearInterval(iv); render();
     if (process.stdout.isTTY) process.stdout.write('\n');
     const done = pipeline.loadProject(proj.id);
@@ -423,20 +449,47 @@ async function pickTopics(count, a) {
 
 /* ──────────────────────────── main ──────────────────────────── */
 
-async function main() {
-  const a = parseArgs(process.argv);
+async function main(argv = process.argv) {
+  const a = parseArgs(argv);
 
   if (a.help || a.h) { console.log(HELP); return; }
   if (a.doctor) return doctor();
+  if (a['no-grade']) throw new Error('--no-grade est refusé : le contrôle qualité ne peut pas être désactivé.');
+  if (a['allow-degraded-voice']) throw new Error('--allow-degraded-voice est refusé : aucune narration dégradée/silencieuse ne peut être livrée.');
+  if (a.retries !== undefined) throw new Error('--retries n’est pas pris en charge par le moteur partagé.');
+  if (a['piper-model']) throw new Error('--piper-model n’est pas pris en charge par le moteur partagé.');
+  if (a['grade-look']) throw new Error('--grade-look n’est pas pris en charge par le moteur partagé.');
+  if (a['offline-fixtures'] && !a.offline) throw new Error('--offline-fixtures exige --offline.');
+  if (a.offline && a.script) throw new Error('--offline teste uniquement des fixtures et ne produit pas de script.');
+  if (a.offline) {
+    if (typeof a['offline-fixtures'] !== 'string') {
+      throw new Error('--offline est réservé aux tests sans réseau et exige --offline-fixtures <json>');
+    }
+    const verifiedMedia = require('./lib/verifiedMedia');
+    const fixtures = verifiedMedia.loadOfflineFixtures(path.resolve(a['offline-fixtures']));
+    const results = [];
+    for (const fixture of fixtures) {
+      const result = await verifiedMedia.acquireForNarration({
+        narration: fixture.narration, offline: true, fixtures: [fixture], seconds: Number(fixture.seconds) || 5,
+      });
+      results.push({ narration: fixture.narration, ok: !!result.asset,
+        verdict: result.asset?.visualVerification?.verdict || 'NO_MATCH', audit: result.audit });
+      console.log(`${result.asset ? 'MATCH' : 'NO_MATCH'} — ${fixture.narration}`);
+    }
+    if (!results.length || results.some(r => !r.ok)) process.exitCode = 1;
+    console.log(`Offline fixture: ${results.filter(r => r.ok).length}/${results.length} correspondance(s); aucun réseau ni modèle appelé.`);
+    return results;
+  }
   if (a.script) {
     if (typeof a.script !== 'string') throw new Error('--script attend un fichier');
-    const local = require('./lib/localProduction');
-    const result = await local.produce(local.loadScript(path.resolve(a.script)), {
-      output: a.output, format: a.format, piperModel: a['piper-model'], offline: !!a.offline,
-      retries: a.retries === undefined ? 1 : Number(a.retries), allowDegradedVoice: !!a['allow-degraded-voice'],
-    });
-    console.log(`Livraison QC PASS : ${result.video}\nRapport : ${result.report.reportPath}`);
-    return;
+    if (a.output && (typeof a.output !== 'string' || !/\.mp4$/i.test(a.output))) throw new Error('--output doit désigner un fichier .mp4');
+    const scriptFourni = fs.readFileSync(path.resolve(a.script), 'utf8');
+    const brief = briefFromArgs(a, typeof a.topic === 'string' ? a.topic : '');
+    brief.scriptFourni = scriptFourni;
+    if (typeof a.output === 'string') brief.outputFile = path.resolve(a.output);
+    const result = await produce(brief);
+    if (!result) throw new Error('Production du script refusée : vérifier le statut du projet et ses rapports.');
+    return result;
   }
   if (a['thumbnail-only']) {
     const miniature = require('./lib/thumbnail');
@@ -551,7 +604,9 @@ async function main() {
   const brief = briefFromArgs(a, topic);
   if (a.__srcItems) brief.sourceItems = a.__srcItems;
   const result = await produce(brief);
-  if (!result && a.strict) throw new Error('Production refusée en mode strict.');
+  if (!result && (a.strict || brief.requireVerifiedMedia)) {
+    throw new Error('Production refusée : médias réels vérifiés et QC requis avant livraison.');
+  }
 }
 
 function cliKeepsProcessAlive(argv = process.argv) {
@@ -588,4 +643,4 @@ function runCli(entry = main, argv = process.argv) {
 
 if (require.main === module) runCli();
 
-module.exports = { produce, pickTopics, doctor, briefFromArgs, cliKeepsProcessAlive, finalizeProcess, runCli };
+module.exports = { main, produce, pickTopics, doctor, briefFromArgs, cliKeepsProcessAlive, finalizeProcess, runCli };

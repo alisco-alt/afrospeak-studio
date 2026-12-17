@@ -78,16 +78,17 @@ check('texte sans nombre inchangé', compactValue('Le prix a doublé') === 'Le p
         `drawbox=x=100:y=${60 + i * 50}:w=1000:h=24:c=black:t=fill`).join(','),
     '-frames:v', '1', page], { label: 'test-page' });
 
-    /* Photo colorée : deux dégradés vifs. */
+    /* Variations chromatiques colorées, générées avec des filtres anciens
+     * (color/drawbox) compatibles avec les FFmpeg minimalistes. */
     const photo = path.join(dir, 'photo.png');
     await ffmpeg(['-f', 'lavfi', '-i',
-      'gradients=s=1280x720:c0=#2b6cb0:c1=#e07020:c2=#1a7a4a:c3=#c03030',
+      'color=c=0x2b6cb0:s=1280x720,drawbox=x=0:y=0:w=640:h=360:c=0xe07020:t=fill,drawbox=x=640:y=0:w=640:h=360:c=0x1a7a4a:t=fill,drawbox=x=0:y=360:w=640:h=360:c=0xc03030:t=fill',
       '-frames:v', '1', photo], { label: 'test-photo' });
 
     /* Photo claire et désaturée (sable) : ne doit PAS être rejetée. */
     const sable = path.join(dir, 'sable.png');
     await ffmpeg(['-f', 'lavfi', '-i',
-      'gradients=s=1280x720:c0=#e8e2d4:c1=#d6cfbf:c2=#f0ece2:c3=#cfc7b4',
+      'color=c=0xe8e2d4:s=1280x720,drawbox=x=0:y=0:w=640:h=360:c=0xd6cfbf:t=fill,drawbox=x=640:y=0:w=640:h=360:c=0xf0ece2:t=fill,drawbox=x=0:y=360:w=640:h=360:c=0xcfc7b4:t=fill',
       '-frames:v', '1', sable], { label: 'test-sable' });
 
     /* ── UNE FIXTURE QUI N'A PAS PU ÊTRE FABRIQUÉE NE JUGE RIEN ──────
