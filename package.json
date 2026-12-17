@@ -7,8 +7,9 @@
     "afrospeak": "./index.js"
   },
   "scripts": {
-    "start": "node index.js --serve",
+    "start": "bash scripts/start-local.sh",
     "serve": "node server.js",
+    "studio:local": "bash scripts/start-local.sh",
     "doctor": "node index.js --doctor",
     "auto": "node index.js --auto",
     "watch": "node index.js --watch",

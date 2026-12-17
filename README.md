@@ -1,9 +1,9 @@
 # 🎬 AfroSpeak Studio
 
-**Plateforme web de génération de vidéos YouTube « faceless », déployable
-gratuitement.** Script panafricain, voix off synchronisée mot à mot, images
-sourcées et créditées, montage FFmpeg complet — de bout en bout, sans
-intervention.
+**Studio local-first de production vidéo documentaire.** L’interface Node/Express
+et les rendus sont conçus pour s’exécuter sur votre ordinateur. La production
+complète dépend toutefois des binaires, moteurs d’inférence, voix et sources
+média effectivement installés/configurés; leur présence n’est jamais présumée.
 
 ## Miniatures PNG locales
 
@@ -24,21 +24,24 @@ Installation, droits, conditions de licence Remotion et exemples :
 
 | Mode | Commande | Pour qui |
 |---|---|---|
-| **SaaS web** | `node index.js --serve` puis créez un compte | plusieurs utilisateurs, accès navigateur |
+| **Studio local** | `npm start` puis ouvrez `http://localhost:7860` | Interface sur votre ordinateur; fichiers et comptes en local par défaut |
 | **CLI autonome** | `node index.js --topic "…"` | production en lot, pilote automatique |
 
 ```bash
-npm install
-node index.js --doctor     # diagnostic complet de l'environnement
-node index.js --serve      # interface web sur http://localhost:7860
+npm ci --ignore-scripts
+npm start                  # interface locale : http://localhost:7860
+npm run doctor             # diagnostic opérationnel des composants
 ```
 
-**Aucune clé API n'est requise** : le studio produit des vidéos dès
-l'installation (moteur de script local, voix Google TTS, images libres).
+`npm start` utilise le profil local : stockage local, écoute sur `127.0.0.1`,
+LLM cloud et fournisseurs de voix payants désactivés par défaut. Le lancement
+de l’interface ne signifie pas que les dépendances de production vidéo sont
+installées. Voir [Démarrage local-first Ubuntu](docs/LOCAL-FIRST-UBUNTU.md)
+pour les prérequis et la distinction entre moteurs présents et fonctionnels.
 
 ---
 
-## Architecture SaaS
+## Architecture applicative (déploiement distant optionnel)
 
 | Couche | Fichier | Rôle |
 |---|---|---|
@@ -51,52 +54,34 @@ l'installation (moteur de script local, voix Google TTS, images libres).
 
 ---
 
-## ⚡ Démarrage en 3 commandes
+## Démarrage local
 
-```bash
-cd afrospeak-studio
-npm install
-node index.js --serve          # interface web sur http://localhost:7860
-```
+Le guide complet (prérequis Ubuntu, stockage local, accès cloud et tailles des composants) est dans [docs/LOCAL-FIRST-UBUNTU.md](docs/LOCAL-FIRST-UBUNTU.md). Pour lancer l’interface après l’installation des dépendances : `npm start`.
 
-Ou directement en ligne de commande :
+Pour une production CLI :
 
 ```bash
 node index.js --topic "Le cacao ivoirien face à la flambée des prix" \
               --format vertical --style brut --minutes 1
 ```
 
-**Aucune clé API n'est requise.** Le studio produit des vidéos complètes dès
-l'installation.
+Le serveur et l’interface démarrent sans clé API. La production complète, elle,
+exige les outils média locaux (FFmpeg/FFprobe, Tesseract pour le QC OCR), une
+voix disponible, un modèle de vision fonctionnel et des médias réellement
+accessibles/licenciés. Sans ces prérequis, le studio doit afficher l’étape
+bloquée; un démarrage réussi ne prouve pas qu’un MP4 peut être produit.
 
-### 🔑 Enregistrer sa clé Groq une fois pour toutes
+### Fournisseurs cloud : désactivés par défaut en mode local
 
-Sans clé, les scripts sont écrits par le moteur de repli **AfroWriter**. Avec
-une clé Groq (gratuite, ~14 400 requêtes/jour), ils sont écrits par un modèle
-70B — c'est le jour et la nuit sur la qualité rédactionnelle.
-
-```bash
-npm run cles -- --groq gsk_xxxxxxxxxxxx     # à faire UNE seule fois
-npm start
-```
-
-La clé est écrite dans un fichier `.env` local (permissions `600`), lu
-automatiquement à chaque démarrage : **plus besoin de la ressaisir dans le
-navigateur**. Vérification au lancement :
-
-```
-  ║   Moteur  : Groq · llama-3.3-70b-versatile
-```
-
-Si cette ligne affiche `AfroWriter (repli local, aucun LLM)`, la clé n'a pas
-été prise en compte — relance `npm run cles` pour voir son état.
-
-> ⚠️ **Pourquoi la clé n'est-elle pas dans le dépôt ?**
-> Ce dépôt est **public**. GitHub reconnaît le format des clés Groq
-> (`groq_api_key`), avec *push protection* et *validity check* : une clé
-> poussée en clair est détectée, signalée à Groq et **révoquée**. Le studio
-> retomberait alors sur AfroWriter. Le `.env` reste donc sur ta machine, et
-> `.gitignore` empêche tout envoi accidentel.
+Le mode `npm start` privilégie les modèles installés localement et ne contacte
+pas le LLM cloud. Une clé API présente dans `.env` ne vaut pas autorisation de
+l’utiliser. Après vérification des tarifs et autorisation explicite de
+l’opérateur, le cloud LLM peut être activé pour cette session avec
+`AFROSPEAK_ALLOW_CLOUD=1 npm start`. Certains fournisseurs peuvent facturer
+l’usage; vérifiez leurs conditions et plafonds avant l’activation. Les TTS
+OpenAI/ElevenLabs demandent séparément `AFROSPEAK_ALLOW_PAID=1`. La vision cloud
+reste soumise à son opt-in `VISION_ALLOW_CLOUD=1` et aux contrôles de coût du
+fournisseur.
 
 ---
 

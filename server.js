@@ -62,6 +62,10 @@ const music = require('./lib/music');
 const log = logger('server');
 const app = express();
 const PORT = process.env.PORT || 7860;
+// Desktop/local-first installs must not expose the studio to the LAN by
+// accident. Hosted deployments can bind publicly via NODE_ENV=production or
+// an explicit AFROSPEAK_HOST setting.
+const HOST = process.env.AFROSPEAK_HOST || (process.env.NODE_ENV === 'production' ? '0.0.0.0' : '127.0.0.1');
 
 app.use(express.json({ limit: '25mb' }));
 
@@ -75,10 +79,20 @@ const ALLOWED = (process.env.ALLOWED_ORIGINS || '')
 app.use((req, res, next) => {
   const origin = req.headers.origin;
   if (origin) {
-    const allow = !ALLOWED.length
+    let parsedOrigin = null;
+    try { parsedOrigin = new URL(origin); } catch (_) { /* reject malformed browser origins */ }
+    const localMode = process.env.AFROSPEAK_LOCAL_MODE === '1';
+    const requestHost = String(req.headers.host || '').toLowerCase();
+    const loopbackOrigin = !!parsedOrigin && parsedOrigin.protocol === 'http:'
+      && ['localhost', '127.0.0.1', '[::1]', '::1'].includes(parsedOrigin.hostname.toLowerCase())
+      && parsedOrigin.host.toLowerCase() === requestHost;
+    const allow = localMode ? loopbackOrigin : (!!parsedOrigin && (!ALLOWED.length
       || ALLOWED.includes(origin)
       || ALLOWED.some(a => a.startsWith('*.') && origin.endsWith(a.slice(1)))
-      || /\.vercel\.app$/.test(new URL(origin).hostname);
+      || /\.vercel\.app$/.test(parsedOrigin.hostname)));
+    if (localMode && !allow && !['GET', 'HEAD'].includes(req.method)) {
+      return res.status(403).json({ ok: false, error: 'Origine interdite en mode studio local.' });
+    }
     if (allow) {
       res.setHeader('Access-Control-Allow-Origin', origin);
       res.setHeader('Access-Control-Allow-Credentials', 'true');
@@ -858,7 +872,7 @@ async function bootstrap() {
   let _port = Number(PORT) || 7860;
   let _essais = 0;
   const demarrer = () => {
-    const serveur = app.listen(_port, '0.0.0.0', () => afficherBanniere(_port));
+    const serveur = app.listen(_port, HOST, () => afficherBanniere(_port));
     serveur.on('error', (e) => {
       if (e.code !== 'EADDRINUSE') {
         console.error('Démarrage impossible :', e.message);

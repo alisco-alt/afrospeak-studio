@@ -1,0 +1,68 @@
+#!/usr/bin/env bash
+set -euo pipefail
+
+ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT"
+
+if ! command -v node >/dev/null 2>&1; then
+  echo "Node.js 18+ est requis. Installez une version LTS puis relancez npm start." >&2
+  exit 1
+fi
+NODE_MAJOR="$(node -p 'Number(process.versions.node.split(".")[0])')"
+if (( NODE_MAJOR < 18 )); then
+  echo "Node.js 18+ requis (détecté : $(node --version))." >&2
+  exit 1
+fi
+
+if ! node -e "require('express'); require('bcryptjs')" >/dev/null 2>&1; then
+  echo "Dépendances Node absentes ou incomplètes. Installez-les une fois avec :" >&2
+  echo "  npm ci --ignore-scripts" >&2
+  exit 1
+fi
+
+printf '\nAfroSpeak Studio — démarrage local-first\n'
+printf '  Répertoire : %s\n' "$ROOT"
+printf '  Données    : %s/data (projets, comptes, cache)\n' "$ROOT"
+for bin in ffmpeg ffprobe tesseract; do
+  if command -v "$bin" >/dev/null 2>&1; then
+    printf '  ✓ %-10s %s\n' "$bin" "$(command -v "$bin")"
+  else
+    printf '  ! %-10s absent — la production/QC média réel sera bloqué\n' "$bin"
+  fi
+done
+if command -v ollama >/dev/null 2>&1; then
+  printf '  ✓ Ollama     %s\n' "$(command -v ollama)"
+else
+  printf '  ! Ollama     absent — génération locale par modèle non disponible\n'
+fi
+
+# Local mode is deliberately safe by default: JSON + files on this computer,
+# LLM cloud disabled, and no paid TTS calls. Public media downloads and the
+# free Edge/Google voice adapters still require internet when selected.
+export AFROSPEAK_LOCAL_MODE=1
+export AFROSPEAK_HOST="${AFROSPEAK_HOST:-127.0.0.1}"
+export PORT="${PORT:-7860}"
+case "$AFROSPEAK_HOST" in
+  127.0.0.1|localhost|::1) ;;
+  *) echo "  ⚠ Écoute réseau activée sur $AFROSPEAK_HOST : ne pas exposer sans authentification et pare-feu." ;;
+esac
+if [[ "${AFROSPEAK_ALLOW_CLOUD:-0}" == "1" ]]; then
+  echo "  ! Cloud LLM explicitement autorisé (la facturation éventuelle dépend du compte/modèle)."
+else
+  export AFROSPEAK_ALLOW_CLOUD=0
+  echo "  ✓ LLM cloud bloqué par défaut; Ollama local reste utilisable."
+fi
+if [[ "${AFROSPEAK_ALLOW_PAID:-0}" == "1" ]]; then
+  echo "  ! TTS payant explicitement autorisé (ElevenLabs/OpenAI)."
+else
+  export AFROSPEAK_ALLOW_PAID=0
+  echo "  ✓ TTS payant bloqué par défaut."
+fi
+if [[ "${VISION_ALLOW_CLOUD:-0}" == "1" ]]; then
+  echo "  ! Vision cloud activée explicitement; vérifiez les tarifs et plafonds du fournisseur."
+else
+  export VISION_ALLOW_CLOUD=0
+  echo "  ✓ Vision cloud bloquée par défaut."
+fi
+printf '  Démarrage du serveur — Ctrl+C pour arrêter.\n\n'
+exec node server.js
