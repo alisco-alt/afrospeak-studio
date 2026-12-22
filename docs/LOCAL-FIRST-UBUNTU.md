@@ -13,7 +13,47 @@
 - les TTS OpenAI/ElevenLabs et la vision cloud restent bloqués par défaut et exigent des opt-in distincts;
 - le script n’installe aucune dépendance et ne télécharge aucun modèle. Il vérifie les outils et affiche les manques sans masquer un démarrage incomplet.
 
-Le serveur local peut être lancé sans moteur d’IA, mais **cela ne signifie pas qu’une production vidéo complète est prête**. Les capacités réelles dépendent des composants diagnostiqués ci-dessous.
+Le serveur local peut être lancé sans moteur d’IA, mais **cela ne signifie pas qu’une production vidéo complète est prête**. Les capacités réelles dépendent des composants diagnostiqués ci-dessous. La bannière distingue désormais un moteur configuré/détecté d’une inférence réellement réussie : seule la ligne de journal indiquant le fournisseur après une réponse exploitable prouve que le moteur a rédigé ce script.
+
+## Utiliser l’interface corrigée sans toucher à l’ancienne copie
+
+Ces commandes installent la version de la branche de mise en service dans un **worktree séparé**. Elles ne changent pas la branche `arena/p17`, ne remplacent pas ses fichiers et conservent ses données locales. À lancer une seule fois :
+
+```bash
+cd ~/afrospeak-studio
+git fetch origin arena/b1cbdd6e-afrospeak-studio
+git worktree add --detach "$HOME/afrospeak-studio-afrospeak-arena" FETCH_HEAD
+mkdir -p "$HOME/afrospeak-studio-afrospeak-arena/data"
+cp -n "$HOME/afrospeak-studio/.env" "$HOME/afrospeak-studio-afrospeak-arena/.env" 2>/dev/null || true
+cp -n "$HOME/afrospeak-studio/data/config.json" "$HOME/afrospeak-studio-afrospeak-arena/data/config.json" 2>/dev/null || true
+chmod 600 "$HOME/afrospeak-studio-afrospeak-arena/.env" "$HOME/afrospeak-studio-afrospeak-arena/data/config.json" 2>/dev/null || true
+cd "$HOME/afrospeak-studio-afrospeak-arena"
+npm ci --ignore-scripts
+```
+
+Si `git worktree add` dit que le dossier existe déjà, c’est que la copie séparée a déjà été créée : ne la supprimez pas. Entrez dans ce dossier et mettez-la à jour uniquement après avoir vérifié qu’elle ne contient pas de modifications locales.
+
+Pour démarrer le Studio dans ce dossier, avec la vision Ollama locale et l’option cloud limitée aux modèles autorisés gratuits :
+
+```bash
+cd "$HOME/afrospeak-studio-afrospeak-arena"
+export VISION_PROVIDER=ollama
+export VISION_MODEL=qwen2.5vl:3b
+export AFROSPEAK_ALLOW_CLOUD=1
+npm start
+```
+
+`AFROSPEAK_ALLOW_CLOUD=1` autorise l’envoi du texte aux moteurs OpenRouter/Groq configurés dans le profil local; le Studio n’autorise que les modèles marqués gratuits et vérifie les tarifs OpenRouter. Cela ne garantit pas un quota fournisseur. Aucun fournisseur TTS payant ni vision cloud n’est activé par ces commandes. Pour ne faire aucun appel texte distant, omettre cette variable; AfroSpeak utilisera alors les modèles texte locaux disponibles ou annoncera le mode de repli.
+
+Ouvrez ensuite **http://localhost:7860** dans le navigateur, allez dans **Créer**, laissez **Donner un sujet** sélectionné et saisissez votre thème dans le grand champ de texte en haut. Choisissez ensuite :
+
+- **Automatique** : le rédacteur en chef choisit le format et la durée selon le sujet; c’est le réglage par défaut.
+- **Vertical** : Short 9:16, trois minutes maximum. Une durée manuelle supérieure à trois minutes est refusée, jamais réduite en silence.
+- **Horizontal** : documentaire 16:9. La durée automatique suit le sujet; une durée manuelle peut aller jusqu’à la limite technique réglée par `MAX_MINUTES` (120 minutes par défaut).
+
+La case **Durée définie par le rédacteur en chef** reste cochée par défaut. Décochez-la pour saisir une durée précise. Cliquez enfin sur **Produire** et suivez la progression dans le Studio. Pour arrêter le serveur, revenez au terminal et faites `Ctrl+C`.
+
+Un statut « terminé » ou la création d’un fichier seul ne suffit pas à valider la production : vérifiez le rapport de médias/vision et le contrôle qualité final. Si les médias ou leur pertinence échouent, le comportement strict doit signaler le plan manquant plutôt que l’habiller comme une preuve.
 
 ## Installation minimale contrôlée
 

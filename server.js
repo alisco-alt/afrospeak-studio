@@ -812,10 +812,10 @@ async function bootstrap() {
   if (staleProjects) log.info(`${staleProjects} projet(s) pipeline interrompu(s) — reprise possible`);
   if (auth.singleUserEnabled()) await auth.ensureSingleUser().catch(() => {});
 
-  /* ── MOTEUR DE RÉDACTION : afficher lequel est RÉELLEMENT actif ──
-   * Auparavant rien n'indiquait au démarrage si les scripts allaient être
-   * écrits par un LLM ou par le moteur de repli local « AfroWriter ». On
-   * interroge donc l'état réel avant d'afficher la bannière. */
+  /* ── CANDIDAT DE RÉDACTION : ne pas confondre configuration et succès ──
+   * Une clé ou un modèle listé ne prouve pas qu'une inférence a réussi.
+   * La bannière annonce donc seulement les candidats; le vrai fournisseur
+   * est confirmé dans le journal après une réponse de rédaction exploitable. */
   let ligneLLM = '  ║   Moteur  : AfroWriter (repli local, aucun LLM)';
   try {
     const st = await llm.status();
@@ -826,18 +826,14 @@ async function bootstrap() {
      * silence sur le cloud, après avoir perdu le temps de la tentative.
      * Le message affiché doit correspondre à ce qui se passe vraiment. */
     if (st.ollama && st.ollama.available && st.ollama.best) {
-      ligneLLM = `  ║   Moteur  : Ollama ${st.ollama.best} (local)`;
+      ligneLLM = `  ║   Candidat LLM : Ollama ${st.ollama.best} détecté; inférence à confirmer au premier script`;
     } else if (st.ollama && st.ollama.available && !st.ollama.best) {
-      const actif = st.cloud.find(c => c.id === (st.cloudReady || [])[0]);
-      ligneLLM = `  ║   Moteur  : ${actif ? actif.label : 'AfroWriter'} `
-        + `(Ollama actif mais VIDE — faites : ollama pull deepseek-r1:7b)`;
+      ligneLLM = '  ║   Ollama répond, mais aucun modèle texte installé; AfroWriter est le repli';
     } else if (st.cloudReady && st.cloudReady.length) {
-      const actif = st.cloud.find(c => c.id === st.cloudReady[0]);
-      const modele = actif && actif.models ? actif.models[0] : '';
-      ligneLLM = `  ║   Moteur  : ${actif ? actif.label : st.cloudReady[0]}`
-        + (modele ? ` · ${modele}` : '');
+      const configured = st.cloud.find(c => c.id === st.cloudReady[0]);
+      ligneLLM = `  ║   Candidat LLM : ${configured ? configured.label : st.cloudReady[0]} configuré; réponse non testée`;
     } else if (st.openaiCompat) {
-      ligneLLM = '  ║   Moteur  : serveur local compatible OpenAI';
+      ligneLLM = '  ║   Serveur local compatible OpenAI détecté; inférence à confirmer';
     }
   } catch (e) {
     ligneLLM = '  ║   Moteur  : indéterminé (' + String(e.message).slice(0, 24) + ')';

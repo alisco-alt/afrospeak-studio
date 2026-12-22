@@ -31,9 +31,11 @@ for bin in ffmpeg ffprobe tesseract; do
   fi
 done
 if command -v ollama >/dev/null 2>&1; then
-  printf '  ✓ Ollama     %s\n' "$(command -v ollama)"
+  printf '  ✓ Ollama CLI %s\n' "$(command -v ollama)"
+elif node -e "fetch('http://127.0.0.1:11434/api/tags',{signal:AbortSignal.timeout(1800)}).then(r=>process.exit(r.ok?0:1)).catch(()=>process.exit(1))" >/dev/null 2>&1; then
+  printf '  ✓ Ollama API répond sur 127.0.0.1:11434 (CLI absent du PATH)\n'
 else
-  printf '  ! Ollama     absent — génération locale par modèle non disponible\n'
+  printf '  ! Ollama     CLI et API locale absents — inférence locale indisponible\n'
 fi
 
 # Local mode is deliberately safe by default: JSON + files on this computer,
