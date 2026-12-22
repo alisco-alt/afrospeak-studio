@@ -78,7 +78,7 @@ async function run({ input = stdin, output = stdout, cli = null, question = null
   process.env.AFROSPEAK_ALLOW_CLOUD = '0';
   output.write('AfroSpeak Studio — préparation de la production\nVérification des outils locaux et du modèle de vision…\n');
   const ready = await check();
-  output.write(`Pré-vérifications locales réussies — FFmpeg/FFprobe/Tesseract et vision ${ready.vision.provider}/${ready.vision.model}.\n`);
+  output.write(`Pré-vérifications locales réussies — FFmpeg/FFprobe/Tesseract, vision ${ready.vision.provider}/${ready.vision.model}, voix réelle ${ready.voice.provider}.\n`);
   const rl = question ? null : readline.createInterface({ input, output });
   const ask = question || (prompt => rl.question(prompt));
   try {

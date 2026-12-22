@@ -13,7 +13,7 @@ const { run } = require('../scripts/produce-interactive');
     const result = await run({
       input: { isTTY: false }, output,
       question: async prompt => { prompts.push(prompt); return answers.shift(); },
-      check: async () => ({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', vision: { provider: 'ollama', model: 'qwen2.5vl:3b' } }),
+      check: async () => ({ ffmpeg: 'ffmpeg', ffprobe: 'ffprobe', vision: { provider: 'ollama', model: 'qwen2.5vl:3b' }, voice: { provider: 'google' } }),
       checkText: async () => ({ local: true, freeOpenRouter: false }),
       cli: {
         briefFromArgs(args, topic) { return { ...args, topic, minutes: Number(args.minutes), channelId: 'afrospeak' }; },
