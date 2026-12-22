@@ -15,7 +15,7 @@ async function checkTextEngine() {
   const localTextEngine = !!(llmStatus.openaiCompat || (llmStatus.ollama.available && llmStatus.ollama.best));
   const freeOpenRouter = llm.availableCloud().some(provider => provider.id === 'openrouter');
   if (!localTextEngine && !freeOpenRouter) {
-    throw new Error('Aucun moteur de rédaction prêt. Démarrez un modèle texte Ollama local, ou relancez et autorisez OpenRouter :free après avoir configuré sa clé dans AfroSpeak Studio.');
+      throw new Error('Aucun moteur de rédaction prêt. Au choix : installez un modèle texte local (ex. « ollama pull qwen2.5:7b »), ou ouvrez AfroSpeak Studio → Réglages pour configurer la clé OpenRouter, puis relancez et autorisez uniquement les modèles :free.');
   }
   return { local: localTextEngine, freeOpenRouter };
 }
@@ -36,13 +36,13 @@ async function preflight() {
       throw new Error(`${label} est absent ou inutilisable. Installez-le avec « ${install} », puis relancez.`);
     }
   }
+  const visionModel = process.env.VISION_MODEL || process.env.OLLAMA_VISION_MODEL || 'qwen2.5vl:3b';
   let vision;
   try {
-    vision = await require('../lib/visionProvider').selectVision({
-      provider: 'ollama', model: process.env.VISION_MODEL || process.env.OLLAMA_VISION_MODEL || 'qwen2.5vl:3b',
-    });
+    vision = await require('../lib/visionProvider').selectVision({ provider: 'ollama', model: visionModel });
   } catch (error) {
-    throw new Error(`Vision locale non prête (${error.message}). Démarrez Ollama et vérifiez que le modèle Qwen vision indiqué est installé.`);
+    throw new Error(`Vision locale non prête (${error.message}). Démarrez Ollama (« ollama serve ») `
+      + `et, si nécessaire, installez le modèle avec « ollama pull ${visionModel} ».`);
   }
 
   // Vérifier une vraie sortie vocale gratuite (et non le seul nom d’un moteur).
