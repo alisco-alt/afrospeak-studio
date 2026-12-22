@@ -75,6 +75,24 @@ const stockShot = i => ({ index: i, narration: `Le président Mamadi Doumbouya a
     assert.equal(report.relances, 0);
     assert.equal(shot.appoint, undefined);
   });
+  await test('la cadence vidéo ne dépend pas du ratio vertical/paysage', async () => {
+    assert.equal(pipeline.formatMode({ format: 'vertical', minutes: 2 }),
+      pipeline.formatMode({ format: 'landscape', minutes: 2 }));
+  });
+  await test('le budget est déclaré au scope de run() et les erreurs portent leur étape', async () => {
+    const code = fs.readFileSync(path.join(__dirname, '../lib/pipeline.js'), 'utf8');
+    const runStart = code.indexOf('async function run(');
+    const outerDeclaration = code.indexOf('let _postCoverageDeadlineAt = null;', runStart);
+    const runTry = code.indexOf('  try {', outerDeclaration);
+    const initializeBudget = code.indexOf('_postCoverageDeadlineAt = Date.now() + _postCoverageBudgetMs;', outerDeclaration);
+    const catchBlock = code.indexOf('const failedAt = currentStage && currentStage.name || p.step || \'Pipeline\';', initializeBudget);
+    assert.ok(runStart >= 0 && outerDeclaration > runStart);
+    assert.ok(runTry > outerDeclaration, 'la deadline doit appartenir au scope run(), pas au try média/QC');
+    assert.ok(initializeBudget > outerDeclaration);
+    assert.ok(catchBlock > initializeBudget, 'le gestionnaire d’erreur doit garder le nom d’étape');
+    assert.ok(code.includes('const contextualError = cancelled ? \'Annulé\' : `[${failedAt}] ${rawError}`;'));
+    assert.doesNotMatch(code, /const _postCoverageDeadlineAt =/);
+  });
   await test('le rapport finishingPass est inclus dans le sidecar QC', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm23-finish-sidecar-'));
     try {

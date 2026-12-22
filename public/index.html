@@ -1531,7 +1531,10 @@ function pollVideo(id){
       fails = 0;
       var v = j.video;
       var local = S.videos.filter(function(x){ return x.id === id; })[0];
-      if(local){ local.progress = v.progress; local.step = v.step; local.status = v.status; }
+      if(local){ local.progress = v.progress; local.step = v.step; local.status = v.status;
+        local.sourceCoverage = v.sourceCoverage; local.visionPreflight = v.visionPreflight; }
+      var coverageEl = $('#coverage-'+id);
+      if(coverageEl) coverageEl.innerHTML = sourceCoverageHtml(v.sourceCoverage)+visionPreflightHtml(v);
       updateProgress(v);
       /* ── LA PAUSE DE VALIDATION DOIT REDESSINER LA CARTE ──────────
        * `awaiting_review` n'était pas un état terminal ici : le polling
@@ -1621,6 +1624,36 @@ function liensMiniatures(v){
     (v.thumbnailSourcesUrl ? '<a class="btn xs ghost" href="'+esc(v.thumbnailSourcesUrl)+'" download>Sources photo</a>' : '');
 }
 
+function sourceCoverageHtml(c){
+  if(!c) return '';
+  var label = {
+    no_sources:'Aucune source',
+    single_source_not_cross_checked:'Source substantielle unique — non recoupée',
+    single_official_source_not_cross_checked:'Source primaire/officielle unique — non recoupée',
+    multiple_sources_facts_not_cross_checked:'Plusieurs éditeurs lus — faits non recoupés',
+    insufficient_reading_coverage:'Couverture de lecture insuffisante'
+  }[c.status] || 'Couverture documentaire';
+  var facts = Number(c.factsActuallyCrossChecked)||0;
+  return '<div class="vid-sub" style="margin-top:5px;white-space:normal">📚 '+esc(label)+
+    ' · '+(Number(c.articlesFound)||0)+' article(s) trouvé(s) · '+
+    (Number(c.articlePagesDownloaded)||0)+'/'+(Number(c.articlePagesAttempted)||0)+' page(s) téléchargée(s) · '+
+    (Number(c.substantialBodiesExtracted)||0)+' corps substantiel(s) · '+
+    (Number(c.distinctPublishersWithSubstantialBody)||0)+' éditeur(s) distinct(s) avec corps · '+
+    facts+' fait(s) réellement recoupé(s). '+esc(c.limitation||'')+'</div>';
+}
+
+function visionPreflightHtml(v){
+  var p = v.visionPreflight;
+  if(!p) return '';
+  var blocked = p.status === 'blocked';
+  var rate = p.cost && p.cost.rate != null ? (typeof p.cost.rate === 'object' ? JSON.stringify(p.cost.rate) : String(p.cost.rate)) : 'tarif non établi';
+  var details = blocked ? (p.reason || 'Modèle vision indisponible')
+    : (String(p.provider||'')+'/'+String(p.model||'')+' · '+String(p.cost&&p.cost.class||'coût non précisé')+' · '+rate+' · '+String(p.requestType||''));
+  return '<div class="vid-sub" style="margin-top:4px;white-space:normal;color:'+
+    (blocked?'#ff9ba3':'var(--txt-2)')+'">👁️ Vision '+(blocked?'bloquée':'préflight prêt')+
+    ' — '+esc(details)+'</div>';
+}
+
 function videoRow(v){
   var map = {
     done:['g','Terminée'], running:['o','En cours'], queued:['n','En file'],
@@ -1646,6 +1679,8 @@ function videoRow(v){
       '<span class="vid-title">'+esc(v.title || v.topic)+'</span>'+
       '<div class="vid-sub">'+(v.duration?fmtDur(v.duration)+' · ':'')+
         (v.size?fmtSize(v.size)+' · ':'')+fmtAgo(v.createdAt)+'</div>'+
+      '<div id="coverage-'+v.id+'">'+sourceCoverageHtml(v.sourceCoverage)+
+        visionPreflightHtml(v)+'</div>'+
       (active
         ? '<div class="pbar" style="margin-top:10px"><div class="pfill" id="vp-'+v.id+
             '" style="width:'+pct+'%"></div></div>'+

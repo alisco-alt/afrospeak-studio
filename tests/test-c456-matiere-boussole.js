@@ -68,12 +68,24 @@ const sources = Array.from({ length: 14 }, (_, i) => ({
 const prompt = sw.buildUserPrompt({ topic: 'Dette sénégalaise', style: 'viral', format: 'vertical', minutes: 1, sources });
 check('12 articles dans la matière (au lieu de 4)', prompt.includes('[12]') && !prompt.includes('[13]'));
 check('texte intégral tronqué à 3 300 car.', prompt.includes('X'.repeat(3300)) && !prompt.includes('X'.repeat(3301)));
+const sourceFidele = { title: 'Bulletin officiel test', source: 'Institution publique',
+  textStatus: 'body_extracted', summary: 'Le rapport du 12 novembre indique 37 unités opérationnelles.' };
+const promptSource = sw.buildUserPrompt({ topic: 'Rapport opérationnel', sources: [sourceFidele] });
+check('fidélité : contenu et statut de lecture transmis sans le qualifier de fait vérifié',
+  promptSource.includes(sourceFidele.summary)
+    && promptSource.includes('corps extrait, non vérifié indépendamment')
+    && promptSource.includes('ne sont pas des faits vérifiés indépendamment')
+    && /ne crée ni faits, ni acteurs, ni chiffres/i.test(promptSource));
+check('règles AfroSpeak interdisent les chiffres et noms inventés',
+  /N'INVENTE JAMAIS DE NOM/.test(sw.SYSTEM) && /N'INVENTE AUCUN CHIFFRE/.test(sw.SYSTEM));
 
 check('redacteurChef : CONSIGNE câblée sur la boussole',
   /const CONSIGNE = CONSIGNE_BASE \+ require\('\.\/ligne'\)\.blocPrompt\(\);/.test(lu('lib/redacteurChef.js')));
 check('pipeline : bloc « LECTURE COMPLÈTE DES ARTICLES » présent', lu('lib/pipeline.js').includes('LECTURE COMPLÈTE DES ARTICLES'));
 check('planifierChapitres : 12 articles / 2 100 car.', lu('lib/scriptwriter.js').includes("'\\n\\nMATIÈRE PREMIÈRE (textes lus, intégraux quand disponibles) :\\n' + sources.slice(0, 12)"));
-check('redigerSequentiel : matière ×3 aussi', /MATIÈRE PREMIÈRE \(textes lus[^)]*\)[^\n]*\n\s*\.map\(\(a, i\) => \[i \+ 1\]\)[\s\S]{0,80}\.slice\(0, 2700\)/.test(lu('lib/scriptwriter.js')) || /sources\.slice\(0, 12\)[\s\S]{0,120}slice\(0, 2700\)/.test(lu('lib/scriptwriter.js')));
+check('redigerSequentiel : matière ×3 avec statut de lecture explicite',
+  /sources\.slice\(0, 12\)[\s\S]{0,320}\.slice\(0, 2700\)/.test(lu('lib/scriptwriter.js'))
+    && lu('lib/scriptwriter.js').includes('résumé RSS, non intégral'));
 
 /* ── C6 : timeout edge-tts 75 s ───────────────────────────────────── */
 console.log('— C6 : timeout edge-tts 75 s —');

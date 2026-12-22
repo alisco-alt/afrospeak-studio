@@ -24,11 +24,30 @@ function args(argv) {
   return out;
 }
 
-const USAGE = 'Usage : npm run produce -- --script fichier.txt|json [--output fichier.mp4] '
+const USAGE = 'Usage : node scripts/produce-interactive.js (questions sujet/durée, préflight local, contrôle strict)\n'
+  + '  ou : npm run produce -- --topic "sujet de la vidéo" [--minutes 3] [--output fichier.mp4] '
+  + '\n  ou : npm run produce -- --script fichier.txt|json [--topic "sujet"] [--output fichier.mp4] '
   + '[--format landscape|vertical|square] [--voice auto|edge|openvoice|elevenlabs|openai|google] '
   + '[--channel afrospeak] [--vision-provider auto|ollama|openrouter|groq] [--vision-model nom|auto] [--strict]\n'
   + 'Mode fixture uniquement : npm run produce -- --offline --offline-fixtures fixture.json\n'
   + '--retries, --no-grade, --allow-degraded-voice, --piper-model et --grade-look sont refusés par le moteur partagé.';
+
+function applySafeProductionDefaults(env = process.env) {
+  const defaults = {
+    AFROSPEAK_LOCAL_MODE: '1',
+    AFROSPEAK_ALLOW_CLOUD: '0',
+    AFROSPEAK_FREE_LLM_ONLY: '1',
+    AFROSPEAK_LLM_PROVIDERS: 'openrouter',
+    AFROSPEAK_ALLOW_PAID: '0',
+    VISION_ALLOW_CLOUD: '0',
+    VISION_ALLOW_PAID: '0',
+  };
+  for (const [key, value] of Object.entries(defaults)) {
+    if (key === 'AFROSPEAK_ALLOW_PAID' || key === 'VISION_ALLOW_PAID' || key === 'VISION_ALLOW_CLOUD'
+        || env[key] === undefined || env[key] === '') env[key] = value;
+  }
+  return env;
+}
 
 function validateOptions(a) {
   if (a['no-grade']) throw new Error('--no-grade est refusé : une option CLI ne peut pas assouplir les contrôles qualité.');
@@ -55,15 +74,18 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   const a = args(argv);
   if (a.help) { console.log(USAGE); return; }
   validateOptions(a);
+  applySafeProductionDefaults();
   const cli = dependencies.cli || require('../index');
   if (a.offline) {
     if (typeof cli.main !== 'function') throw new Error('Mode offline indisponible dans cette version du moteur partagé.');
     const indexPath = path.resolve(__dirname, '../index.js');
     return cli.main(['node', indexPath, '--offline', '--offline-fixtures', path.resolve(a['offline-fixtures'])]);
   }
-  if (!a.script) throw new Error('--script fichier.txt|json requis');
+  if (!a.script && !String(a.topic || '').trim()) {
+    throw new Error('--topic "sujet" requis en génération autonome, ou fournissez --script fichier.txt|json');
+  }
   const brief = cli.briefFromArgs(a, a.topic || '');
-  brief.scriptFourni = fs.readFileSync(path.resolve(a.script), 'utf8');
+  if (a.script) brief.scriptFourni = fs.readFileSync(path.resolve(a.script), 'utf8');
   if (a.output) brief.outputFile = path.resolve(a.output);
   if (a.voice) brief.voiceProvider = a.voice;
   if (a['vision-provider']) brief.visionProvider = a['vision-provider'];
@@ -75,4 +97,4 @@ async function main(argv = process.argv.slice(2), dependencies = {}) {
   return result;
 }
 if (require.main === module) main().catch(e => { console.error(e.message); process.exitCode = 1; });
-module.exports = { main, args, validateOptions, USAGE };
+module.exports = { main, args, validateOptions, applySafeProductionDefaults, USAGE };

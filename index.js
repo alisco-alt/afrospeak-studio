@@ -346,12 +346,13 @@ async function produce(brief) {
   say.kv('Projet', proj.id);
   say.kv('Sujet', `${c.b}${brief.topic}${c.r}`);
   say.kv('Format / style', `${brief.format} · ${brief.style} · ${brief.minutes} min`);
+  say.info('Production démarrée — suivi des étapes, médias, narration, montage et contrôles ci-dessous.');
   if (brief.social) {
     say.kv('Réseaux sociaux', `${brief.socialPlatforms.join(', ')}${brief.socialBrowser ? ` (cookies ${brief.socialBrowser})` : ''}`);
   }
   console.log();
 
-  let lastStep = '', lastLogCount = 0;
+  let lastStep = '', lastProgress = -1, lastLogCount = 0;
   const render = () => {
     const p = pipeline.loadProject(proj.id);
     if (!p) return;
@@ -360,12 +361,19 @@ async function produce(brief) {
       fn(l.msg);
     }
     lastLogCount = (p.logs || []).length;
-    if (p.step !== lastStep || p.progress !== undefined) {
-      lastStep = p.step;
-      if (process.stdout.isTTY) {
-        process.stdout.write(`\r  ${bar(p.progress || 0)} ${String(Math.round((p.progress || 0) * 100)).padStart(3)}%  ${String(p.step || '').slice(0, 42).padEnd(42)}`);
-      }
+    const progress = Math.max(0, Math.min(1, Number(p.progress) || 0));
+    const percent = Math.round(progress * 100);
+    const step = String(p.step || 'Préparation');
+    const changed = step !== lastStep || Math.abs(percent - lastProgress) >= 2;
+    if (process.stdout.isTTY) {
+      process.stdout.write(`\r  ${bar(progress)} ${String(percent).padStart(3)}%  ${step.slice(0, 42).padEnd(42)}`);
+    } else if (changed) {
+      // Les sorties redirigées et les terminaux sans TTY doivent eux aussi
+      // voir les étapes; auparavant seule la barre TTY affichait la progression.
+      console.log(`  [${String(percent).padStart(3)}%] ${step}`);
     }
+    lastStep = step;
+    lastProgress = percent;
   };
   const iv = setInterval(render, 600);
 

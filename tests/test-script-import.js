@@ -1,6 +1,6 @@
 'use strict';
 const { convertir } = require('../lib/scriptImporte');
-const { doitEstimerDuree, doitRechercherSources, createProject, deleteProject } = require('../lib/pipeline');
+const { doitEstimerDuree, doitRechercherSources, verifierDureeDemandee, createProject, deleteProject } = require('../lib/pipeline');
 
 let ok = 0, ko = 0;
 function check(label, condition) {
@@ -31,8 +31,27 @@ check('un sujet sans script garde l’estimation automatique',
 check('un script fourni n’ouvre pas une recherche de presse sur son titre',
   doitRechercherSources({ topic: 'TITRE DE LA VIDÉO :', scriptFourni: original }) === false
     && doitRechercherSources({ topic: 'sujet', scriptFourni: '' }) === true);
+check('une durée demandée est conservée plutôt que remplacée par une estimation',
+  doitEstimerDuree({ topic: 'sujet', minutes: 12 }) === false);
 check('la durée reste fixe si le brief la verrouille',
   doitEstimerDuree({ topic: 'sujet', dureeAuto: false }) === false);
+check('une estimation reste activable explicitement sans plafond de format',
+  doitEstimerDuree({ topic: 'sujet', minutes: 12, dureeAuto: true }) === true);
+const durationShortfall = verifierDureeDemandee(1, 102);
+check('un texte estimé à 1,7 min est refusé pour une durée explicite de 1 min',
+  durationShortfall.ok === false && Math.abs(durationShortfall.estimatedMinutes - 1.7) < 0.001);
+check('un écart de 10 % respecte la marge de durée de 15 %',
+  verifierDureeDemandee(10, 660).ok === true);
+check('une durée sans estimation disponible ne fabrique pas un résultat',
+  verifierDureeDemandee(3, 0).ok === true && verifierDureeDemandee(3, 0).estimatedMinutes === null);
+let projetLong = null;
+try {
+  projetLong = createProject({ topic: 'Enquête longue', minutes: 45 });
+  check('une durée demandée supérieure à 30 min est conservée comme indication',
+    projetLong.brief.minutes === 45 && projetLong.brief.dureeAuto === false);
+} finally {
+  if (projetLong) deleteProject(projetLong.id);
+}
 
 /* Structure CEDEAO/AES fournie : seuls les paragraphes Voix off sont lus. */
 const scriptStructure = `SCRIPT VIDÉO : CEDEAO vs AES — L'heure de la vérité

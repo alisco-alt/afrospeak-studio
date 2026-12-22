@@ -3,7 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { PollinationsQueue, extraireRetryAfter, ESPACEMENT_MIN_MS } = require('../lib/pollinationsQueue');
-const { appliquerCooldownPollinations } = require('../lib/aiassets');
+const { appliquerCooldownPollinations, pollinationsQuotaBlocked, pollinationsQuotaCooldownMs } = require('../lib/aiassets');
 
 let ok = 0;
 let ko = 0;
@@ -57,6 +57,9 @@ async function test(name, fn) {
     evidence.splice(1, 0, `[MOCK] HTTP 402 ${new Date(anchor).toISOString()} Retry-After=10s (corps=300s)`);
     evidence.splice(2, 0, `[MOCK] cooldown=${timing.waitMs}ms = max(10s + 5s, 46s)`);
     assert.strictEqual(first.status, 402);
+    assert.strictEqual(pollinationsQuotaBlocked(), true, 'le 402 doit ouvrir le circuit pour les plans suivants');
+    assert.strictEqual(pollinationsQuotaCooldownMs({}).valueOf(), 6 * 60 * 60 * 1000);
+    assert.strictEqual(pollinationsQuotaCooldownMs({ IA_POLLINATIONS_402_CIRCUIT_MS: '60000' }), 60000);
     const [retry, concurrent] = await Promise.all([
       queue.request(async () => ({ status: 200 })),
       queue.request(async () => ({ status: 200 })),
@@ -72,14 +75,16 @@ async function test(name, fn) {
     fs.writeFileSync(path.join(proofDir, 'cadence-simulee.txt'), evidence.join('\n') + '\n');
   });
 
-  await test('réponses 402 répétées ne ferment pas Pollinations; zéro retry caché', () => {
+  await test('un 402 ouvre un circuit temporaire et ne répète pas chaque plan', () => {
     const source = fs.readFileSync(path.join(__dirname, '../lib/aiassets.js'), 'utf8');
-    assert.match(source, /if \(res\.status === 402\)[\s\S]{0,700}service Pollinations maintenu actif/);
-    assert.doesNotMatch(source, /_quota402/);
-    const branch = source.match(/if \(res\.status === 402\) \{([\s\S]*?)\n\s*\}/);
-    assert.ok(branch, 'branche 402 absente');
-    assert.doesNotMatch(branch[1], /eteindreService|_serviceEteint/);
+    assert.match(source, /_pollinationsQuotaBlockedUntil/);
+    assert.match(source, /pollinationsQuotaCooldownMs\(\)/);
+    assert.match(source, /IA_POLLINATIONS_402_CIRCUIT_MS/);
+    assert.match(source, /const max402Retries = Math\.max\(0, Math\.min\(12,[\s\S]{0,180}: 0\)\)/);
+    assert.match(source, /if \(pollinationsQuotaBlocked\(\)\)[\s\S]{0,300}genererViaOpenAI/);
     assert.match(source, /retries: 0/);
+    assert.match(source, /async function genererViaOpenAI[\s\S]{0,220}AFROSPEAK_ALLOW_PAID !== '1'[\s\S]{0,120}return false/,
+      'le repli d’images OpenAI payant doit rester bloqué par le profil local');
   });
 
   await test('toutes les générations Pollinations passent par la file avec token optionnel (clé sk_ → gen+Bearer, anonyme → legacy)', () => {

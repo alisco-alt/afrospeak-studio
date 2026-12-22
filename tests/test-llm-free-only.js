@@ -21,16 +21,16 @@ async function test(name, fn) {
       process.env.LLM_PROVIDER_ORDER = '';
       assert.deepEqual(llm.orderCloudProviders(providers, {}).map(provider => provider.id), ['openrouter', 'groq', 'openai']);
     });
-    await test('profil local autorisé limite réellement les appels aux seuls OpenRouter/Groq gratuits', () => {
+    await test('profil local autorisé limite réellement les appels à OpenRouter :free vérifié', () => {
       process.env.AFROSPEAK_LOCAL_MODE = '1';
       process.env.AFROSPEAK_ALLOW_CLOUD = '1';
       process.env.AFROSPEAK_FREE_LLM_ONLY = '1';
-      process.env.AFROSPEAK_LLM_PROVIDERS = 'openrouter,groq';
+      process.env.AFROSPEAK_LLM_PROVIDERS = 'openrouter';
       process.env.OPENROUTER_API_KEY = 'test-openrouter-key';
       process.env.GROQ_API_KEY = 'test-groq-key';
       process.env.OPENAI_API_KEY = 'test-paid-openai-key';
       process.env.GEMINI_API_KEY = 'test-other-provider-key';
-      assert.deepEqual(llm.availableCloud().map(provider => provider.id), ['openrouter', 'groq']);
+      assert.deepEqual(llm.availableCloud().map(provider => provider.id), ['openrouter']);
     });
   } finally {
     if (oldOrder === undefined) delete process.env.LLM_PROVIDER_ORDER; else process.env.LLM_PROVIDER_ORDER = oldOrder;
