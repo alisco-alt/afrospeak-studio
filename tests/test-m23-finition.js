@@ -47,6 +47,18 @@ const stockShot = i => ({ index: i, narration: `Le président Mamadi Doumbouya a
     assert.ok(shots.slice(24).every(shot => shot.appoint === true));
     assert.ok(shots.slice(24).every(shot => /cap 24/.test(shot.appointRaison)));
   });
+  await test('un budget global expiré empêche toute relance et marque les plans en appoint', async () => {
+    const shots = [stockShot(0), stockShot(1)];
+    let calls = 0;
+    const report = await agent.passeMatiereReelle(shots, {
+      deadlineAt: Date.now() - 1,
+      relancer: async () => { calls++; return null; },
+    });
+    assert.equal(calls, 0);
+    assert.equal(report.relances, 0);
+    assert.ok(shots.every(shot => shot.appoint === true));
+    assert.ok(shots.every(shot => /budget média\/QC global épuisé/.test(shot.appointRaison)));
+  });
   await test('l’échec reste non bloquant et marque appoint + raison', async () => {
     const shot = stockShot(4);
     const report = await agent.passeMatiereReelle([shot], { relancer: async () => { throw new Error('réseau mort'); } });
@@ -62,6 +74,24 @@ const stockShot = i => ({ index: i, narration: `Le président Mamadi Doumbouya a
     const report = await agent.passeMatiereReelle([shot], { relancer: async () => { throw new Error('ne doit pas appeler'); } });
     assert.equal(report.relances, 0);
     assert.equal(shot.appoint, undefined);
+  });
+  await test('la cadence vidéo ne dépend pas du ratio vertical/paysage', async () => {
+    assert.equal(pipeline.formatMode({ format: 'vertical', minutes: 2 }),
+      pipeline.formatMode({ format: 'landscape', minutes: 2 }));
+  });
+  await test('le budget est déclaré au scope de run() et les erreurs portent leur étape', async () => {
+    const code = fs.readFileSync(path.join(__dirname, '../lib/pipeline.js'), 'utf8');
+    const runStart = code.indexOf('async function run(');
+    const outerDeclaration = code.indexOf('let _postCoverageDeadlineAt = null;', runStart);
+    const runTry = code.indexOf('  try {', outerDeclaration);
+    const initializeBudget = code.indexOf('_postCoverageDeadlineAt = Date.now() + _postCoverageBudgetMs;', outerDeclaration);
+    const catchBlock = code.indexOf('const failedAt = currentStage && currentStage.name || p.step || \'Pipeline\';', initializeBudget);
+    assert.ok(runStart >= 0 && outerDeclaration > runStart);
+    assert.ok(runTry > outerDeclaration, 'la deadline doit appartenir au scope run(), pas au try média/QC');
+    assert.ok(initializeBudget > outerDeclaration);
+    assert.ok(catchBlock > initializeBudget, 'le gestionnaire d’erreur doit garder le nom d’étape');
+    assert.ok(code.includes('const contextualError = cancelled ? \'Annulé\' : `[${failedAt}] ${rawError}`;'));
+    assert.doesNotMatch(code, /const _postCoverageDeadlineAt =/);
   });
   await test('le rapport finishingPass est inclus dans le sidecar QC', async () => {
     const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'm23-finish-sidecar-'));

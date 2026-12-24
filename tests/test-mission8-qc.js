@@ -4,6 +4,7 @@ const fs = require('fs');
 const os = require('os');
 const path = require('path');
 const qc = require('../lib/qualityGate');
+const tts = require('../lib/tts');
 const dense = require('../lib/denseMontage');
 const local = require('../lib/localProduction');
 const { run, FFMPEG } = require('../lib/util');
@@ -12,7 +13,7 @@ async function test(name, fn) { try { await fn(); ok++; console.log('  ✓ ' + n
 const clone = o => JSON.parse(JSON.stringify(o));
 function fixture() {
   return {
-    technical: { decoded: true, width: 1920, height: 1080, videoCodec: 'h264', audioCodec: 'aac', pixFmt: 'yuv420p', fps: 30, duration: 6, audioDuration: 6 },
+    technical: { decoded: true, width: 1920, height: 1080, videoCodec: 'h264', audioCodec: 'aac', audioStream: true, audioMeanVolumeDb: -24, audioPeakVolumeDb: -3, pixFmt: 'yuv420p', fps: 30, duration: 6, audioDuration: 6 },
     frames: [{ dark: false, bars: false }, { dark: false, bars: false }],
     shots: [0, 1, 2].map(i => ({ start: i * 2, duration: 2, subject: 'port', asset: { title: 'Port Abidjan Côte Ivoire', sha256: 'hash-' + i } })),
     cues: [0, 1, 2].map(i => ({ start: i * 2, end: i * 2 + 2, text: 'Le port avance' })),
@@ -23,6 +24,29 @@ function fixture() {
 async function main() {
   await test('fixture conforme PASS', () => assert.equal(qc.evaluate(fixture(), { topic: 'Port Abidjan' }).status, 'pass'));
   await test('master non décodable bloqué même seuil zéro', () => { const f = fixture(); f.technical.decoded = false; assert.equal(qc.evaluate(f, { threshold: 0 }).status, 'fail'); });
+  for (const [name, update] of [['piste absente', t => { t.audioStream = false; }], ['signal silencieux', t => { t.audioMeanVolumeDb = -70; t.audioPeakVolumeDb = -60; }], ['mesure manquante', t => { t.audioPeakVolumeDb = null; }]]) {
+    await test(`signal audio ${name} est un échec critique`, () => { const f = fixture(); update(f.technical); const r = qc.evaluate(f); assert.equal(r.checks.find(c => c.id === 'audio_signal').status, 'fail'); assert.equal(r.status, 'fail'); });
+  }
+  await test('mesure de volume FFmpeg comprend les dB et le silence', () => {
+    assert.equal(qc.parseVolumeDb('mean_volume: -24.3 dB', 'mean'), -24.3);
+    assert.equal(qc.parseVolumeDb('max_volume: -inf dB', 'max'), null);
+  });
+  await test('validation audio narration exige codec, durée cohérente et signal audible', async () => {
+    const file = path.join(os.tmpdir(), `voice-validation-${process.pid}.aac`);
+    fs.writeFileSync(file, Buffer.alloc(256, 1));
+    const runner = async (binary, args) => args.includes('-show_streams')
+      ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac', duration: '1.2' }], format: { duration: '1.2' } }), stderr: '' }
+      : { stdout: '', stderr: '[Parsed_volumedetect] mean_volume: -24.0 dB\n[Parsed_volumedetect] max_volume: -2.0 dB' };
+    try {
+      const valid = await tts.validateSpeechAudio(file, 'Le port ouvre ses quais.', { runner });
+      assert.equal(valid.status, 'pass'); assert.equal(valid.codec, 'aac'); assert(valid.meanVolumeDb > -55);
+      const silentRunner = async (binary, args) => args.includes('-show_streams')
+        ? { stdout: JSON.stringify({ streams: [{ codec_type: 'audio', codec_name: 'aac', duration: '1.2' }] }), stderr: '' }
+        : { stdout: '', stderr: 'mean_volume: -inf dB\nmax_volume: -inf dB' };
+      await assert.rejects(() => tts.validateSpeechAudio(file, 'Le port ouvre ses quais.', { runner: silentRunner }), { code: 'VOICE_AUDIO_SILENT' });
+      await assert.rejects(() => tts.validateSpeechAudio(file, 'Le port ouvre ses quais.', { runner, expectedDuration: 4 }), { code: 'VOICE_AUDIO_DURATION_MISMATCH' });
+    } finally { fs.rmSync(file, { force: true }); }
+  });
   for (const [key, value] of [['width', 1080], ['height', 1920], ['fps', 25], ['duration', 5], ['audioDuration', 4], ['videoCodec', 'vp9'], ['audioCodec', 'mp3'], ['pixFmt', 'yuv444p']]) {
     await test(`anomalie technique ${key} bloquée`, () => { const f = fixture(); f.technical[key] = value; assert.equal(qc.evaluate(f, { expected: { width: 1920, height: 1080, fps: 30, duration: 6 } }).status, 'fail'); });
   }
@@ -71,13 +95,13 @@ async function main() {
       const f=path.join(dir,'asset.txt'); fs.writeFileSync(f,'source'); const m={shots:[{start:0,duration:2,asset:{file:f,sha256:qc.hash(f)}}]};
       assert(qc.timelineBound(m,2)); m.shots[0].start=.5; assert(!qc.timelineBound(m,2));m.shots[0].start=0;fs.writeFileSync(f,'modification');assert(!qc.timelineBound(m,2));
     });
-    await test('offline ne télécharge jamais un asset fourni par URL',async()=>{
+    await test('offline sans fixture explicite échoue sans aucun appel réseau',async()=>{
       const original=global.fetch;let calls=0;global.fetch=async()=>{calls++;throw new Error('réseau interdit');};
-      try { await assert.rejects(()=>local.source({subject:'port',assets:[{title:'Port Abidjan',url:'https://example.org/photo.jpg'}]},'Abidjan',dir,new Set(),true,0,[]));assert.equal(calls,0); }
+      try { await assert.rejects(()=>local.source({narration:'Le port d’Abidjan.'},'Abidjan',dir,new Set(),true,0,[],{}),/offline exige un fichier de fixtures/);assert.equal(calls,0); }
       finally {global.fetch=original;}
     });
-    await test('source hors sujet rejetée en offline sans réseau', async () => {
-      await assert.rejects(()=>local.source({subject:'cacao',assets:[{title:'Football Abidjan',file:path.join(dir,'asset.txt')}]},'Abidjan',dir,new Set(),true,0,[]),/Sourcing épuisé/);
+    await test('source offline ne substitue pas un faux candidat en l’absence de fixture', async () => {
+      await assert.rejects(()=>local.source({narration:'Le cacao pousse en forêt.'},'Abidjan',dir,new Set(),true,0,[],{}),/offline exige un fichier de fixtures/);
     });
     await test('production épuisée : retries bornés et aucune livraison', async () => {
       const out=path.join(dir,'rejected.mp4');
@@ -88,13 +112,14 @@ async function main() {
     await test('CLI --script échoué retourne un code non nul',()=>{
       const script=path.join(dir,'input.json');fs.writeFileSync(script,JSON.stringify({title:'Port',scenes:[{narration:'Le port ouvre.'}]}));
       const r=require('child_process').spawnSync(process.execPath,[path.join(__dirname,'../index.js'),'--script',script,'--piper-model',path.join(dir,'missing.onnx'),'--output',path.join(dir,'cli.mp4'),'--strict'],{encoding:'utf8',timeout:10000});
-      assert.equal(r.status,1);assert(!fs.existsSync(path.join(dir,'cli.mp4')));assert(!r.stdout.includes('edge-tts'));
+      assert.equal(r.status,1);assert(!fs.existsSync(path.join(dir,'cli.mp4')));assert.doesNotMatch(r.stdout,/Vidéo prête|Livraison QC PASS/);
     });
     await test('refuse sortie existante (pas de vieux succès)', async () => { const out=path.join(dir,'old.mp4');fs.writeFileSync(out,'stale'); await assert.rejects(()=>local.produce({}, {output:out}),/déjà existante/); });
 
     await test('CLI refuse option inconnue et valeur manquante', () => {
       const {args}=require('../scripts/produce-local');
       assert.throws(()=>args(['--script']),/Valeur manquante/);assert.throws(()=>args(['--unknown','x']),/inconnue/);
+      assert.throws(()=>require('../scripts/produce-local').validateOptions({output:'not-a-video.mov'}),/\.mp4/);
       assert.equal(args(['--script','x','--strict']).strict,true);
     });
     await test('auto timeline depuis dates explicites', () => { const f=dense.figureFor('En 2020, début des travaux ; puis en 2022, ouverture.');assert.equal(f.type,'timeline');assert.deepEqual(f.events.map(e=>e.year),[2020,2022]); });
@@ -104,10 +129,15 @@ async function main() {
       const script=local.loadScript(file);assert(script.scenes.length);assert(!script.scenes.some(s=>/Vue aérienne/.test(s.narration)));
     });
 
-    // Vrai FFmpeg, pas un mock : corruption et noir mesurés dans le master.
-    let available=true; try { await run(FFMPEG,['-version']); } catch(_) { available=false; }
-    await test('FFmpeg disponible pour intégration réelle', () => assert(available,'Installer FFmpeg pour cette suite'));
-    if (available) {
+    // Vérifier séparément les deux exécutables. Un succès FFmpeg ne doit pas
+    // masquer l'absence de Tesseract, ni le SKIP prétendre que les deux manquent.
+    let ffmpegAvailable = true, tesseractAvailable = true;
+    try { await run(FFMPEG, ['-version']); } catch (_) { ffmpegAvailable = false; }
+    try { await run('tesseract', ['--version']); } catch (_) { tesseractAvailable = false; }
+    const integrationAvailable = ffmpegAvailable && tesseractAvailable;
+    if (integrationAvailable) await test('FFmpeg et Tesseract disponibles pour intégration QC réelle', () => assert(integrationAvailable));
+    else console.log(`  ↷ SKIP intégration QC média : FFmpeg ${ffmpegAvailable ? 'disponible' : 'absent'}; Tesseract ${tesseractAvailable ? 'disponible' : 'absent'} (QC OCR non exécuté)`);
+    if (integrationAvailable) {
       const video=path.join(dir,'black.mp4');
       await test('fixture vidéo noire réelle synthétisée', async () => { await run(FFMPEG,['-v','error','-y','-f','lavfi','-i','color=c=black:s=320x180:r=30:d=2','-f','lavfi','-i','sine=frequency=440:duration=2','-c:v','libx264','-pix_fmt','yuv420p','-c:a','aac','-shortest',video]);assert(fs.statSync(video).size>0); });
       await test('gate détecte noir et absence de sous-titres dans fichier réel', async () => {

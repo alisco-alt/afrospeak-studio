@@ -59,7 +59,24 @@ function scriptEssai() {
       && !scriptwriter.accrocheAcceptable('5000 foyers attendent des prix plus justes : la campagne commence enfin aujourd\'hui ?', { ancienne, contexte }));
     check('anglais REFUSÉ',
       !scriptwriter.accrocheAcceptable('What if the Senegal campaign finally wins against high prices today?', { ancienne, contexte }));
-    check('trop courte REFUSÉE', !scriptwriter.accrocheAcceptable('Prix justes ?', { ancienne, contexte }));
+    check('accroche courte acceptée sans quota de longueur', scriptwriter.accrocheAcceptable('Prix justes ?', { ancienne, contexte }));
+    const courte = { title: 'Test', hook: 'Prix justes ?', sections: [{ kind: 'récit', shots: [{ narration: 'Prix justes ?' }] }] };
+    const validationLibre = scriptwriter.validateScript(courte, { targetWords: 1000, format: 'vertical' });
+    check('validation éditoriale sans quota fixe de mots, durée ou structure',
+      !validationLibre.issues.some(issue => /mots attendus|section .*(?:hook|body|outro)/i.test(issue)));
+    const logsLocaux = [];
+    const local = scriptwriter.generateLocal({ topic: 'Cacao ivoirien', style: 'ecofin', sources: [{
+      title: 'Cacao ivoirien : récolte et transformation',
+      summary: 'Le cacao ivoirien entre dans une nouvelle phase de transformation locale.',
+      text: 'Les coopératives de cacao ivoirien regroupent leurs récoltes dans plusieurs régions du pays. '
+        + 'Les unités de transformation locales achètent une partie des fèves directement aux producteurs.',
+    }] }, (message) => logsLocaux.push(message));
+    const narrationsLocales = local.sections.flatMap(section => section.shots.map(shot => shot.narration));
+    check('moteur local n’ajoute pas de narration artificielle pour atteindre un quota',
+      narrationsLocales.length === 3
+      && narrationsLocales.slice(0, 2).every(text => /coopératives|unités de transformation/.test(text))
+      && /abonnez-vous à AfroSpeak/i.test(narrationsLocales[2])
+      && logsLocaux.some(message => /sans remplissage/.test(message)));
   }
 
   /* ── E2 · reecritAccroche avec LLM simulé ────────────────────────────── */

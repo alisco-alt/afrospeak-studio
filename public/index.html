@@ -191,7 +191,7 @@ input[type=range]{flex:1;accent-color:var(--gold);height:4px;cursor:pointer}
 .tag.n{background:var(--surface-2);color:var(--txt-2)}
 
 /* ═══ SÉLECTEUR DE FORMAT ═══ */
-.fmt-toggle{display:grid;grid-template-columns:1fr 1fr;gap:12px}
+.fmt-toggle{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:12px}
 .fmt-opt{position:relative;padding:20px 16px;border-radius:var(--r);
   border:1.5px solid var(--line-2);background:var(--bg-elev);cursor:pointer;
   transition:all var(--t);text-align:center;overflow:hidden}
@@ -206,6 +206,7 @@ input[type=range]{flex:1;accent-color:var(--gold);height:4px;cursor:pointer}
 .fmt-opt.on .frame{border-color:var(--gold);background:rgba(245,166,35,.13)}
 .fmt-opt .frame.v{width:38px;height:66px}
 .fmt-opt .frame.h{width:80px;height:45px}
+.fmt-opt .frame.a{width:58px;height:58px;border-style:dashed;border-radius:50%;display:grid;place-items:center;font-size:25px;color:var(--gold)}
 .fmt-opt b{font-size:13.5px;display:block;margin-bottom:3px}
 .fmt-opt small{font-size:11px;color:var(--txt-3);display:block;line-height:1.45}
 .fmt-opt .ratio{font-family:var(--mono);font-size:10px;color:var(--txt-3);margin-top:6px;letter-spacing:.5px}
@@ -345,6 +346,7 @@ input[type=range]{flex:1;accent-color:var(--gold);height:4px;cursor:pointer}
   .hero-input .ic{left:15px;top:19px}
 }
 @media(max-width:520px){
+  .fmt-toggle{grid-template-columns:1fr}
   .styles{grid-template-columns:1fr}
   .fmt-opt{padding:15px 10px}
   .trend-card{flex:0 0 84vw}
@@ -640,7 +642,7 @@ input,select,textarea{transition:border-color .2s,box-shadow .28s,background .2s
           <div class="fieldwrap">
             <span class="ic">✦</span>
             <textarea id="fTopic" rows="1"
-              placeholder="Ex : Pourquoi le cacao ivoirien vaut soudain trois fois plus cher"></textarea>
+              placeholder="Saisissez un sujet libre : actualité, histoire, économie, société, science…"></textarea>
           </div>
           <button class="btn pri go" id="btnGo">▶ Produire</button>
         </div>
@@ -680,7 +682,13 @@ input,select,textarea{transition:border-color .2s,box-shadow .28s,background .2s
           <div>
             <label>Format de la vidéo</label>
             <div class="fmt-toggle" id="fmtToggle">
-              <div class="fmt-opt on" data-f="vertical">
+              <div class="fmt-opt on" data-f="auto">
+                <div class="frame a">✦</div>
+                <b>Automatique</b>
+                <small>Le rédacteur en chef choisit selon le sujet</small>
+                <div class="ratio">FORMAT + DURÉE</div>
+              </div>
+              <div class="fmt-opt" data-f="vertical">
                 <div class="frame v"></div>
                 <b>Vertical</b>
                 <small>Reels · TikTok · Shorts</small>
@@ -698,11 +706,12 @@ input,select,textarea{transition:border-color .2s,box-shadow .28s,background .2s
             <label>Style de montage</label>
             <div class="styles" id="styleGrid"></div>
             <div class="field" style="margin:16px 0 0">
-              <label>Durée cible</label>
+              <label class="check" style="margin-bottom:8px"><input type="checkbox" id="fAutoDuration" checked> Durée définie par le rédacteur en chef</label>
               <div class="rng">
-                <input type="range" id="fMin" min="0.5" max="10" step="0.5" value="1">
-                <span class="rngv" id="fMinV">1 min</span>
+                <input type="number" id="fMin" min="0.5" max="120" step="0.5" value="6" disabled aria-label="Durée en minutes">
+                <span class="rngv" id="fMinV">Selon le sujet</span>
               </div>
+              <div class="hint" style="margin-top:6px">Short vertical : 9:16, maximum 3 min. Documentaire : 16:9, durée choisie selon le sujet. Les durées manuelles au-delà de 3 min imposent l’horizontal.</div>
             </div>
           </div>
         </div>
@@ -1070,8 +1079,7 @@ input,select,textarea{transition:border-color .2s,box-shadow .28s,background .2s
 <script>
 /* ═══════════════════════════════════════════════════════════════
    AfroSpeak Studio — interactions
-   Aucune authentification. Accès direct. Fonctionne même sans API :
-   les données de démonstration prennent le relais.
+   L'interface n'invente ni production ni veille lorsque le serveur est absent.
    ═══════════════════════════════════════════════════════════════ */
 'use strict';
 
@@ -1093,8 +1101,8 @@ var BACKEND_URL = (function () {
 function apiUrl(path) { return BACKEND_URL + path; }
 
 var S = {
-  format: 'vertical',
-  style: 'brut',
+  format: 'auto',
+  style: 'ecofin',
   trends: [],
   history: [],        // §5 · sujets précédents, persistés côté serveur
   videos: [],
@@ -1112,27 +1120,7 @@ var STYLES = [
   { id:'doc',        label:'Documentaire', desc:'Plans longs, Ken Burns lent, sous-titres discrets, grade cinéma chaud.' }
 ];
 
-/* ─── Sujets de secours (si l'API n'est pas joignable) ─── */
-var DEMO_TRENDS = [
-  { topic:"Franc CFA : où en est vraiment la réforme monétaire ?",
-    angle:"Qui décide de la politique monétaire de 14 pays africains.",
-    tag:"Économie", score:88, source:"Agence Ecofin" },
-  { topic:"ZLECAf : le plus grand marché unique du monde décolle-t-il ?",
-    angle:"Ce que change le commerce intra-africain pour les entreprises.",
-    tag:"Commerce", score:85, source:"Jeune Afrique" },
-  { topic:"Cacao ivoirien : pourquoi les prix flambent et qui encaisse",
-    angle:"La chaîne de valeur, du planteur à la tablette.",
-    tag:"Matières premières", score:84, source:"Financial Afrik" },
-  { topic:"Mobile money : l'Afrique a inventé la banque du futur",
-    angle:"Comparaison avec l'Asie du Sud-Est et l'Europe.",
-    tag:"Tech", score:82, source:"TechCabal" },
-  { topic:"Lithium et cobalt : l'Afrique transformera-t-elle sur place ?",
-    angle:"Le pari de l'industrialisation minière.",
-    tag:"Énergie", score:80, source:"Agence Ecofin" },
-  { topic:"Port d'Abidjan, Tanger Med, Lekki : la bataille des hubs",
-    angle:"Qui contrôle les portes d'entrée du continent.",
-    tag:"Infrastructure", score:78, source:"Financial Afrik" }
-];
+/* Les sujets éditoriaux ne sont affichés que lorsqu'ils viennent du backend. */
 
 /* ─── Utilitaires ─── */
 function esc(s){
@@ -1174,6 +1162,13 @@ function apiTry(url, opts){
     })
     .then(function(j){ return j && j.ok ? j : null; })
     .catch(function(){ return null; });
+}
+/** Écriture/API requise : null n'est jamais interprété comme un succès. */
+function apiRequire(url, opts){
+  return apiTry(url, opts).then(function(j){
+    if(!j) throw new Error('Le serveur n’a pas confirmé l’opération.');
+    return j;
+  });
 }
 
 
@@ -1310,6 +1305,14 @@ function bindRange(id, vid, fmt){
   r.addEventListener('input', up); up();
 }
 bindRange('#fMin', '#fMinV', function(v){ return v<1 ? Math.round(v*60)+' s' : v+' min'; });
+var autoDurationControl = $('#fAutoDuration');
+if(autoDurationControl){
+  autoDurationControl.addEventListener('change', function(){
+    $('#fMin').disabled = autoDurationControl.checked;
+    $('#fMinV').textContent = autoDurationControl.checked ? 'Selon le sujet' : (+$('#fMin').value+' min');
+  });
+  if(autoDurationControl.checked) $('#fMinV').textContent = 'Selon le sujet';
+}
 bindRange('#aInt', '#aIntV', function(v){ return v<60 ? v+' min' : (v/60).toFixed(v%60?1:0)+' h'; });
 $$('.check input').forEach(function(c){
   c.addEventListener('change', function(){
@@ -1326,6 +1329,10 @@ ta.addEventListener('input', function(){
 
 /* ─── Sujets tendances ─── */
 function renderTrends(list){
+  if(!list || !list.length){
+    $('#trendScroll').innerHTML = '<div class="empty"><p>Aucun sujet vérifié disponible. Vérifiez la connexion au moteur de veille.</p></div>';
+    return;
+  }
   $('#trendScroll').innerHTML = list.map(function(t, k){
     return '<div class="trend-card" onclick="useTrend('+k+')">'+
       '<div class="top"><span class="tag o">'+esc(t.tag||'Afrique')+'</span>'+
@@ -1386,10 +1393,12 @@ function loadTrends(refresh){
       S.history = j.historyPrevious || j.history || [];
       renderHistory(S.history);
     }else{
-      S.trends = DEMO_TRENDS;
-      $('#srvTxt').textContent = 'Mode aperçu';
-      $('#modeNote').innerHTML = 'Backend non connecté — sujets de démonstration.<br>'+
-        'Lancez <span class="mono">node server.js</span> pour la veille en direct.';
+      S.online = false;
+      S.trends = [];
+      S.history = [];
+      $('#srvTxt').textContent = 'Backend indisponible';
+      $('#modeNote').textContent = 'Veille masquée : aucune donnée vérifiable reçue du serveur.';
+      renderHistory([]);
     }
     renderTrends(S.trends);
   });
@@ -1478,7 +1487,8 @@ function submitVideo(){
     voiceGender: ($('#fVoixGenre') ? $('#fVoixGenre').value : ''),
     format: S.format,
     style: S.style,
-    minutes: +$('#fMin').value,
+    dureeAuto: $('#fAutoDuration') ? $('#fAutoDuration').checked : false,
+    minutes: $('#fAutoDuration') && $('#fAutoDuration').checked ? null : +$('#fMin').value,
     captionMode: $('#fCapMode').value,
     creditCorner: $('#fCorner').value,
     musicMood: $('#fMood').value,
@@ -1490,6 +1500,10 @@ function submitVideo(){
     thumbnail: $('#oThumbnail').checked,
     thumbnailTitle: $('#oThumbnail').checked ? $('#fThumbnailTitle').value.trim() : ''
   };
+  if(body.format === 'vertical' && body.minutes != null && body.minutes > 3){
+    toast('Un Short vertical ne peut pas dépasser 3 minutes. Choisissez Horizontal ou Automatique.', 'err');
+    return;
+  }
   if(body.thumbnail && body.thumbnailTitle){
     var motsMiniature = body.thumbnailTitle.trim().split(/\s+/).filter(function(m){ return /[\p{L}\p{N}]/u.test(m); });
     if(motsMiniature.length < 3 || motsMiniature.length > 6){
@@ -1516,46 +1530,9 @@ function submitVideo(){
       go('dash');
       loadVideos().then(function(){ pollVideo(j.video.id); });
     }else{
-      // Sans backend : on simule pour montrer la barre de progression
-      simulate(body);
+      toast('Production non lancée : le serveur est indisponible ou a refusé la demande. Réessayez après avoir vérifié la connexion.', 'err');
     }
   });
-}
-
-/** Simulation locale : démontre le rendu de la barre de progression. */
-function simulate(body){
-  var id = 'demo_' + Date.now();
-  var v = {
-    id:id, topic:body.topic, title:null, status:'running', progress:0.02,
-    step:'Écriture du script', format:body.format, style:body.style,
-    createdAt:new Date().toISOString(), duration:null, size:null
-  };
-  S.videos.unshift(v);
-  toast('Aperçu : progression simulée (backend absent).', '');
-  go('dash');
-  renderDash();
-
-  var steps = [
-    [0.10,'Collecte des sources'], [0.22,'Écriture du script'],
-    [0.38,'Voix off & synchronisation'], [0.52,'Recherche des visuels'],
-    [0.68,'Montage des plans'], [0.82,'Assemblage & transitions'],
-    [0.91,'Sous-titres mot à mot'], [0.97,'Export master']
-  ];
-  var i = 0;
-  var iv = setInterval(function(){
-    if(i >= steps.length){
-      clearInterval(iv);
-      v.status = 'done'; v.progress = 1; v.step = 'Terminé';
-      v.title = body.topic; v.duration = body.minutes * 60; v.size = 8.4e6;
-      renderDash();
-      toast('✅ Vidéo terminée (simulation)', 'ok');
-      return;
-    }
-    v.progress = steps[i][0];
-    v.step = steps[i][1];
-    updateProgress(v);
-    i++;
-  }, 1100);
 }
 
 function updateProgress(v){
@@ -1576,7 +1553,10 @@ function pollVideo(id){
       fails = 0;
       var v = j.video;
       var local = S.videos.filter(function(x){ return x.id === id; })[0];
-      if(local){ local.progress = v.progress; local.step = v.step; local.status = v.status; }
+      if(local){ local.progress = v.progress; local.step = v.step; local.status = v.status;
+        local.sourceCoverage = v.sourceCoverage; local.visionPreflight = v.visionPreflight; }
+      var coverageEl = $('#coverage-'+id);
+      if(coverageEl) coverageEl.innerHTML = sourceCoverageHtml(v.sourceCoverage)+visionPreflightHtml(v);
       updateProgress(v);
       /* ── LA PAUSE DE VALIDATION DOIT REDESSINER LA CARTE ──────────
        * `awaiting_review` n'était pas un état terminal ici : le polling
@@ -1666,6 +1646,36 @@ function liensMiniatures(v){
     (v.thumbnailSourcesUrl ? '<a class="btn xs ghost" href="'+esc(v.thumbnailSourcesUrl)+'" download>Sources photo</a>' : '');
 }
 
+function sourceCoverageHtml(c){
+  if(!c) return '';
+  var label = {
+    no_sources:'Aucune source',
+    single_source_not_cross_checked:'Source substantielle unique — non recoupée',
+    single_official_source_not_cross_checked:'Source primaire/officielle unique — non recoupée',
+    multiple_sources_facts_not_cross_checked:'Plusieurs éditeurs lus — faits non recoupés',
+    insufficient_reading_coverage:'Couverture de lecture insuffisante'
+  }[c.status] || 'Couverture documentaire';
+  var facts = Number(c.factsActuallyCrossChecked)||0;
+  return '<div class="vid-sub" style="margin-top:5px;white-space:normal">📚 '+esc(label)+
+    ' · '+(Number(c.articlesFound)||0)+' article(s) trouvé(s) · '+
+    (Number(c.articlePagesDownloaded)||0)+'/'+(Number(c.articlePagesAttempted)||0)+' page(s) téléchargée(s) · '+
+    (Number(c.substantialBodiesExtracted)||0)+' corps substantiel(s) · '+
+    (Number(c.distinctPublishersWithSubstantialBody)||0)+' éditeur(s) distinct(s) avec corps · '+
+    facts+' fait(s) réellement recoupé(s). '+esc(c.limitation||'')+'</div>';
+}
+
+function visionPreflightHtml(v){
+  var p = v.visionPreflight;
+  if(!p) return '';
+  var blocked = p.status === 'blocked';
+  var rate = p.cost && p.cost.rate != null ? (typeof p.cost.rate === 'object' ? JSON.stringify(p.cost.rate) : String(p.cost.rate)) : 'tarif non établi';
+  var details = blocked ? (p.reason || 'Modèle vision indisponible')
+    : (String(p.provider||'')+'/'+String(p.model||'')+' · '+String(p.cost&&p.cost.class||'coût non précisé')+' · '+rate+' · '+String(p.requestType||''));
+  return '<div class="vid-sub" style="margin-top:4px;white-space:normal;color:'+
+    (blocked?'#ff9ba3':'var(--txt-2)')+'">👁️ Vision '+(blocked?'bloquée':'préflight prêt')+
+    ' — '+esc(details)+'</div>';
+}
+
 function videoRow(v){
   var map = {
     done:['g','Terminée'], running:['o','En cours'], queued:['n','En file'],
@@ -1691,6 +1701,8 @@ function videoRow(v){
       '<span class="vid-title">'+esc(v.title || v.topic)+'</span>'+
       '<div class="vid-sub">'+(v.duration?fmtDur(v.duration)+' · ':'')+
         (v.size?fmtSize(v.size)+' · ':'')+fmtAgo(v.createdAt)+'</div>'+
+      '<div id="coverage-'+v.id+'">'+sourceCoverageHtml(v.sourceCoverage)+
+        visionPreflightHtml(v)+'</div>'+
       (active
         ? '<div class="pbar" style="margin-top:10px"><div class="pfill" id="vp-'+v.id+
             '" style="width:'+pct+'%"></div></div>'+
@@ -1817,18 +1829,36 @@ $('#btnNews').addEventListener('click', function(){
     $('#bpBar').style.background = $('#bPri').value;
   });
 });
-$('#btnSaveBrand').addEventListener('click', function(){ toast('Identité enregistrée.', 'ok'); });
+$('#btnSaveBrand').addEventListener('click', function(){
+  var channel = {
+    name: $('#bName').value.trim(), handle: $('#bHandle').value.trim(),
+    logoText: $('#bLogo').value.trim(), tagline: $('#bTag').value.trim(),
+    primary: $('#bPri').value.trim(), bg: $('#bBg').value.trim()
+  };
+  if(!/^#[0-9a-f]{6}$/i.test(channel.primary) || !/^#[0-9a-f]{6}$/i.test(channel.bg)){
+    toast('Les couleurs doivent être au format hexadécimal #RRGGBB.', 'err'); return;
+  }
+  apiRequire('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({channel:channel})}).then(function(){
+    toast('Identité enregistrée sur le serveur.', 'ok');
+  }).catch(function(e){ toast('Identité non enregistrée : '+e.message, 'err'); });
+});
 $('#btnSaveKeys').addEventListener('click', function(){
   var keys = {};
-  ['kGroq','kOpenrouter','kEleven','kPexels'].forEach(function(id){
-    var el = $('#'+id); if(el && el.value.trim()) keys[id.slice(1).toLowerCase()] = el.value.trim();
+  var ids = {kGroq:'groq', kOpenrouter:'openrouter', kEleven:'elevenlabs', kPexels:'pexels'};
+  Object.keys(ids).forEach(function(id){
+    var el = $('#'+id); if(el && el.value.trim()) keys[ids[id]] = el.value.trim();
   });
-  apiTry('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
-    body: JSON.stringify({keys:keys})}).then(function(r){
-    toast('Configuration enregistrée.', 'ok');
-  }).catch(function(){
-    toast('Configuration enregistrée (local).', 'ok');
-  });
+  var production = {
+    mediaReview: $('#oMediaReview').checked,
+    modeQualite: $('#oQualite').value !== 'rapide',
+    timeoutMult: Number($('#oTimeoutMult').value),
+    filtreEdito: $('#oFiltreEdito').checked
+  };
+  apiRequire('/api/config', {method:'POST', headers:{'Content-Type':'application/json'},
+    body: JSON.stringify({keys:keys, production:production})}).then(function(){
+    toast('Configuration enregistrée sur le serveur.', 'ok');
+  }).catch(function(e){ toast('Configuration non enregistrée : '+e.message, 'err'); });
 });
 var autoRunning = false;
 $('#btnAutoToggle').addEventListener('click', function(){
@@ -1837,30 +1867,30 @@ $('#btnAutoToggle').addEventListener('click', function(){
     var topics = ($('#aTopics')||{}).value || 'économie africaine';
     var interval = parseInt(($('#aInt')||{}).value || '180', 10);
     var per = parseInt(($('#aPer')||{}).value || '1', 10);
-    apiTry('/api/autopilot/start', {method:'POST', headers:{'Content-Type':'application/json'},
+    apiRequire('/api/autopilot/start', {method:'POST', headers:{'Content-Type':'application/json'},
       body: JSON.stringify({topics:topics, interval:interval, perCycle:per})}).then(function(){
       autoRunning = true;
       btn.textContent = 'Arrêter le pilote';
       btn.classList.remove('pri'); btn.classList.add('dan');
       toast('Pilote automatique démarré.', 'ok');
-    }).catch(function(){ toast('Backend requis pour le pilote.', ''); });
+    }).catch(function(e){ toast('Pilote non démarré : '+e.message, 'err'); });
   } else {
-    apiTry('/api/autopilot/stop', {method:'POST'}).then(function(){
+    apiRequire('/api/autopilot/stop', {method:'POST'}).then(function(){
       autoRunning = false;
       btn.textContent = 'Démarrer le pilote';
       btn.classList.remove('dan'); btn.classList.add('pri');
       toast('Pilote arrêté.', 'ok');
-    }).catch(function(){ autoRunning = false; btn.textContent='Démarrer le pilote'; btn.classList.remove('dan'); btn.classList.add('pri'); });
+    }).catch(function(e){ toast('Arrêt non confirmé : '+e.message, 'err'); });
   }
 });
 
 /* ─── Gestion des vidéos (supprimer, éditer) ─── */
 window.deleteVideo = function(id){
   if(!confirm('Supprimer cette vidéo et ses fichiers ?')) return;
-  apiTry('/api/videos/'+id, {method:'DELETE'}).then(function(){
+  apiRequire('/api/videos/'+id, {method:'DELETE'}).then(function(){
     toast('Vidéo supprimée.', 'ok');
     loadVideos().then(function(){ renderDash(); loadLibrary(); });
-  }).catch(function(){ toast('Erreur lors de la suppression.', 'err'); });
+  }).catch(function(e){ toast('Vidéo non supprimée : '+e.message, 'err'); });
 };
 
 /* ══════════ VALIDATION HUMAINE DES MÉDIAS ══════════
@@ -1880,9 +1910,24 @@ window.reviewStoryboard = function(id){
     var sb = j.storyboard || {};
     var shots = sb.shots || [];
     var avecVisuel = shots.filter(function(s){ return s.asset && s.asset.file; }).length;
+    var auditFailures = (sb.mediaVerification && sb.mediaVerification.failures) || [];
+    var reviewNeeded = auditFailures.filter(function(f){ return f.needsHumanReview; });
+    var verificationNotice = reviewNeeded.length
+      ? '<div style="padding:10px 12px;margin:0 0 12px;border:1px solid #d7a84b;border-radius:8px;color:#f2ce83;font-size:12px">'+
+        '<b>Validation humaine nécessaire — '+reviewNeeded.length+' plan(s)</b><br>'+reviewNeeded.slice(0,4).map(function(f){
+          var frames = (f.framesExamined||[]).filter(function(x){ return x.imageFile; }).map(function(x){
+            var src = '/api/media/file?p='+encodeURIComponent(x.imageFile);
+            return '<img src="'+esc(apiUrl(src))+'" title="Frame '+esc(String(x.index||''))+' · '+esc(String(x.seconds||0))+' s · '+esc(String(x.verdict||''))+'" style="width:96px;height:58px;object-fit:cover;border-radius:5px;margin:5px 5px 0 0">';
+          }).join('');
+          return '<div style="margin-top:6px"><b>Plan '+esc(String(f.plan))+'</b>: '+esc(String(f.status||f.verdict||'à revoir'))+' · '+esc(String(f.reason||''))+(frames?'<div>'+frames+'</div>':'');
+        }).join('')+
+        '<br>Remplacez le plan ou relancez sa vérification; l’approbation ne contourne jamais le contrôle.'+
+        '</div>' : '';
 
     var cases = shots.map(function(s){
       var a = s.asset || {};
+      var failure = auditFailures.filter(function(f){ return Number(f.plan) === Number(s.index)+1; })[0];
+      var direction = s.visualSearchPlan || {};
       var url = a.file ? '/api/media/file?p='+encodeURIComponent(a.file) : null;
       var src = a.genereParIA ? '<span class="tag o">IA</span>'
               : a.provider ? '<span class="tag n">'+esc(String(a.provider).slice(0,18))+'</span>'
@@ -1895,8 +1940,12 @@ window.reviewStoryboard = function(id){
           '<div style="font-size:11px;color:var(--txt-2);margin-bottom:4px">Plan '+(s.index+1)+' '+src+'</div>'+
           '<div style="font-size:11.5px;line-height:1.4;max-height:48px;overflow:hidden">'+
             esc(String(s.narration||'').slice(0,90))+'</div>'+
+          (direction.sequenceType ? '<div style="font-size:10px;color:var(--gold);margin-top:5px">'+esc(String(direction.sequenceType))+': '+esc(String(direction.action||''))+'</div>' : '')+
+          (failure ? '<div style="font-size:10px;color:#f2ce83;margin-top:4px">'+esc(String(failure.reason||failure.verdict||'À vérifier'))+'</div>' : '')+
           '<button class="btn xs" style="margin-top:8px;width:100%" '+
             'onclick="replaceShot(\''+id+'\','+s.index+')">🔁 Remplacer</button>'+
+          (a.file ? '<button class="btn xs ghost" style="margin-top:5px;width:100%" data-id="'+esc(id)+'" data-idx="'+s.index+'" onclick="reverifyShot(this.dataset.id, Number(this.dataset.idx))">🔎 Revérifier ce plan</button>' : '')+
+
         '</div></div>';
     }).join('');
 
@@ -1904,7 +1953,7 @@ window.reviewStoryboard = function(id){
       '<div style="display:flex;gap:18px;margin-bottom:14px;font-size:13px;color:var(--txt-2)">'+
         '<span><b style="color:var(--txt)">'+shots.length+'</b> plans</span>'+
         '<span><b style="color:var(--txt)">'+avecVisuel+'/'+shots.length+'</b> visuels</span>'+
-      '</div>'+
+      '</div>'+verificationNotice+
       '<div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(160px,1fr));gap:10px;'+
         'max-height:52vh;overflow:auto;padding-right:4px">'+cases+'</div>'+
       '<div class="btns" style="margin-top:16px">'+
@@ -1912,6 +1961,16 @@ window.reviewStoryboard = function(id){
         '<button class="btn ghost" onclick="closeModal()">Fermer</button>'+
       '</div>');
   });
+};
+
+window.reverifyShot = function(id, idx){
+  toast('Vérification visuelle de ce plan…');
+  apiRequire('/api/projects/'+id+'/storyboard/'+idx+'/verify', {
+    method:'POST', headers:{'content-type':'application/json'}, body:'{}'
+  }).then(function(result){
+    toast(result && result.matched ? 'MATCH confirmé pour ce plan.' : 'Plan toujours à revoir — consultez les frames et le motif.', result && result.matched ? 'ok' : 'err');
+    reviewStoryboard(id);
+  }).catch(function(error){ toast('Vérification refusée : '+(error.message||error), 'err'); });
 };
 
 /* Remplacement d'un visuel : recherche intégrée + collage d'URL. */

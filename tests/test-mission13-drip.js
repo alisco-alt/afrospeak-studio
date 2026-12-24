@@ -3,19 +3,7 @@ const assert = require('assert');
 const fs = require('fs');
 const path = require('path');
 const { PollinationsQueue, extraireRetryAfter, ESPACEMENT_MIN_MS } = require('../lib/pollinationsQueue');
-const { appliquerCooldownPollinations } = require('../lib/aiassets');
-
-// Référence de comparaison : commit de base de la mission (c0075ca) absent du
-// clone local → repli sur arena/mission12 puis HEAD^ pour garder l'intention
-// du test (aucune dérive de qualification/QC depuis M12).
-function gitShowBaseline(relPath) {
-  const { execFileSync } = require('child_process');
-  const candidates = ['c0075ca:' + relPath, 'arena/mission12:' + relPath, 'HEAD^:' + relPath];
-  for (const spec of candidates) {
-    try { return execFileSync('git', ['show', spec], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] }); } catch (_) { /* candidat suivant */ }
-  }
-  throw new Error('baseline introuvable pour ' + relPath);
-}
+const { appliquerCooldownPollinations, pollinationsQuotaBlocked, pollinationsQuotaCooldownMs } = require('../lib/aiassets');
 
 let ok = 0;
 let ko = 0;
@@ -69,6 +57,9 @@ async function test(name, fn) {
     evidence.splice(1, 0, `[MOCK] HTTP 402 ${new Date(anchor).toISOString()} Retry-After=10s (corps=300s)`);
     evidence.splice(2, 0, `[MOCK] cooldown=${timing.waitMs}ms = max(10s + 5s, 46s)`);
     assert.strictEqual(first.status, 402);
+    assert.strictEqual(pollinationsQuotaBlocked(), true, 'le 402 doit ouvrir le circuit pour les plans suivants');
+    assert.strictEqual(pollinationsQuotaCooldownMs({}).valueOf(), 6 * 60 * 60 * 1000);
+    assert.strictEqual(pollinationsQuotaCooldownMs({ IA_POLLINATIONS_402_CIRCUIT_MS: '60000' }), 60000);
     const [retry, concurrent] = await Promise.all([
       queue.request(async () => ({ status: 200 })),
       queue.request(async () => ({ status: 200 })),
@@ -84,14 +75,16 @@ async function test(name, fn) {
     fs.writeFileSync(path.join(proofDir, 'cadence-simulee.txt'), evidence.join('\n') + '\n');
   });
 
-  await test('réponses 402 répétées ne ferment pas Pollinations; zéro retry caché', () => {
+  await test('un 402 ouvre un circuit temporaire et ne répète pas chaque plan', () => {
     const source = fs.readFileSync(path.join(__dirname, '../lib/aiassets.js'), 'utf8');
-    assert.match(source, /if \(res\.status === 402\)[\s\S]{0,700}service Pollinations maintenu actif/);
-    assert.doesNotMatch(source, /_quota402/);
-    const branch = source.match(/if \(res\.status === 402\) \{([\s\S]*?)\n\s*\}/);
-    assert.ok(branch, 'branche 402 absente');
-    assert.doesNotMatch(branch[1], /eteindreService|_serviceEteint/);
+    assert.match(source, /_pollinationsQuotaBlockedUntil/);
+    assert.match(source, /pollinationsQuotaCooldownMs\(\)/);
+    assert.match(source, /IA_POLLINATIONS_402_CIRCUIT_MS/);
+    assert.match(source, /const max402Retries = Math\.max\(0, Math\.min\(12,[\s\S]{0,180}: 0\)\)/);
+    assert.match(source, /if \(pollinationsQuotaBlocked\(\)\)[\s\S]{0,300}genererViaOpenAI/);
     assert.match(source, /retries: 0/);
+    assert.match(source, /async function genererViaOpenAI[\s\S]{0,220}AFROSPEAK_ALLOW_PAID !== '1'[\s\S]{0,120}return false/,
+      'le repli d’images OpenAI payant doit rester bloqué par le profil local');
   });
 
   await test('toutes les générations Pollinations passent par la file avec token optionnel (clé sk_ → gen+Bearer, anonyme → legacy)', () => {
@@ -133,14 +126,18 @@ async function test(name, fn) {
     // fichier → le tripwire « identique à M12 » devient un CONTRAT : les seuils hérités
     // restent byte-identiques, les ajouts M23 sont présents, et l'application du mix
     // reste OPT-IN (blocage seulement quand le pipeline passe les seuils explicitement).
-    const baseline = gitShowBaseline('lib/sourcing.js');
-    for (const cle of ['banquesMin', 'mediaReelMin', 'aiPremiumMin', 'visuelsDistinctsMin',
-      'reuseMax', 'abstraitMax', 'fondEditorialMax', 'fondEditorialPlancherReel']) {
-      const motif = new RegExp(cle + ':\\s*[0-9.]+');
-      const attendu = baseline.match(motif);
+    // Contrat direct des seuils documentés, sans dépendre de commits
+    // historiques absents des clones de travail superficiels.
+    const attendus = {
+      banquesMin: 0.5, mediaReelMin: 0.5, aiPremiumMin: 0,
+      visuelsDistinctsMin: 0.5, reuseMax: 1, abstraitMax: 0.4,
+      fondEditorialMax: 0.1, fondEditorialPlancherReel: 0.5,
+    };
+    for (const [cle, valeur] of Object.entries(attendus)) {
+      const motif = new RegExp(cle + ':\\s*([0-9.]+)');
       const actuel = sourcing.match(motif);
-      assert.ok(attendu && actuel, `seuil ${cle} introuvable`);
-      assert.strictEqual(actuel[0], attendu[0], `seuil hérité modifié : ${cle}`);
+      assert.ok(actuel, `seuil ${cle} introuvable`);
+      assert.strictEqual(Number(actuel[1]), valeur, `seuil contractuel modifié : ${cle}`);
     }
     assert.match(sourcing, /reelEditorialMin: 0\.40, presseArchiveMin: 0\.15, stockMax: 0\.50/,
       'seuils mix M23 (documentaire) absents');

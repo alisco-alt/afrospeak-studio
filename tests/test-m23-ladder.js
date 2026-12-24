@@ -40,6 +40,26 @@ const fixtures = [
     assert.deepStrictEqual(got.ladder.essayees, ['presse', 'archive']);
     assert.equal(got.ladder.cible, 'presse');
   });
+  await test('le ladder n’interroge aucune famille après échéance du budget partagé', async () => {
+    let calls = 0;
+    const got = await media.acquireLadder({ narration: 'Mamadi Doumbouya annonce une mesure', index: 0 }, {
+      deadlineAt: Date.now() - 1,
+      familyRunner: async () => { calls++; return null; },
+    });
+    assert.equal(calls, 0);
+    assert.equal(got, null);
+  });
+  await test('l’admission QC respecte aussi l’échéance absolue partagée', async () => {
+    let calls = 0;
+    const got = await media.acquire(['Mamadi Doumbouya annonce une mesure'], {
+      requireQcAdmission: true, qualitySubject: 'Mamadi Doumbouya annonce une mesure',
+      qualityGeoTopic: 'Guinée', geoPaliers: [{ nom: 'local', queries: ['Mamadi Doumbouya Guinée'] }],
+      deadlineAt: Date.now() - 1,
+      searchFn: async () => { calls++; return []; },
+    });
+    assert.equal(calls, 0);
+    assert.equal(got, null);
+  });
   await test('une source morte ne désactive pas sa famille (le second moteur répond)', async () => {
     const bing = media.PROVIDERS.bing;
     const ddg = media.PROVIDERS.duckduckgo;

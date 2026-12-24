@@ -97,7 +97,7 @@ for b in BEATS:
 shot = {
     'id': 'af-avion', 'title': 'Abidjanâ€“Paris : l\'alliance Air France / Air CÃ´te d\'Ivoire',
     'template': 'cinematic', 'fps': FPS, 'durationInFrames': frames,
-    'brand': {'logo': 'brand/logo.png', 'mark': 'brand/logo-mark.png', 'showLogo': True, 'watermark': True},
+    'brand': {'logo': 'brand/logo.png', 'mark': 'brand/logo-mark.png', 'showLogo': False, 'watermark': False},
     'sources': [
         {'label': 'Presse', 'value': 'Jeune Afrique, 20/10/2026'},
         {'label': 'CommuniquÃ©', 'value': 'Air CÃ´te d\'Ivoire, 19/10/2026'},

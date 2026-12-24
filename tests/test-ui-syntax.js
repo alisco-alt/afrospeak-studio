@@ -46,6 +46,16 @@ test('points d' + ' entrée du routeur et du pilote motion exposés', () => {
   vrai(/function motionLancer\s*\(/.test(code) && /window\.motionLancer\s*=/.test(code), 'motionLancer non exposé');
 });
 
+test('aucune progression fictive ni statut « vidéo terminée » sans API', () => {
+  vrai(!/function simulate\s*\(/.test(code), 'simulate() ne doit pas exister');
+  vrai(!/Vidéo terminée \(simulation\)/i.test(code), 'faux succès encore affiché');
+  vrai(!/DEMO_TRENDS/.test(code), 'sujets de démonstration présentés comme veille');
+  vrai(/Production non lancée/.test(code), 'échec API non signalé à l’utilisateur');
+  vrai(code.includes('function apiRequire('), 'écritures serveur sans contrat de succès strict');
+  vrai(!code.includes('Configuration enregistrée (local)'), 'succès local non persistant encore annoncé');
+  vrai(/kEleven:'elevenlabs'/.test(code), 'clé voix envoyée sous le mauvais nom');
+});
+
 test('aucune apostrophe typographique cassée dans une chaîne single-quote du pilote motion', () => {
   // motif du bug du 25/10 : ' … l'instant … ' (apostrophe droite inside single quotes)
   const motion = code.slice(code.indexOf('var MOTION = {'));
